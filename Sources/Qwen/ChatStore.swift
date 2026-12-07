@@ -151,9 +151,9 @@ final class ChatStore {
     }
 
     /// Sends in the current chat, starting a new one if none is open.
-    func send(_ text: String) {
+    func send(_ text: String, image: Data? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, streamingID == nil else { return }
+        guard !trimmed.isEmpty || image != nil, streamingID == nil else { return }
 
         let id: UUID
         if let current = currentID, index(of: current) != nil {
@@ -166,12 +166,14 @@ final class ChatStore {
         }
         guard let index = index(of: id) else { return }
 
-        conversations[index].messages.append(ChatMessage(role: .user, content: trimmed))
+        var message = ChatMessage(role: .user, content: trimmed)
+        message.imageData = image
+        conversations[index].messages.append(message)
         if conversations[index].title == Conversation.untitled {
-            conversations[index].title = String(trimmed.prefix(40))
+            conversations[index].title = trimmed.isEmpty ? "Photo" : String(trimmed.prefix(40))
         }
         // Plain math is answered exactly here, whatever the chat was about.
-        if let result = Calculator.answer(trimmed) {
+        if image == nil, let result = Calculator.answer(trimmed) {
             var reply = ChatMessage(role: .assistant, content: result)
             reply.calculated = true
             conversations[index].messages.append(reply)
@@ -302,7 +304,9 @@ final class ChatStore {
             var searchContext: String?
             var sources = reuseSources?.results
             var summary = reuseSources?.summary
-            if sources == nil, WebSearch.autoEnabled, let query = SearchDecision.searchQuestion(from: history) {
+            // A question about a photo is answered from the photo, not the web.
+            let askedAboutPhoto = history.last(where: { $0.role == .user })?.imageData != nil
+            if sources == nil, !askedAboutPhoto, WebSearch.autoEnabled, let query = SearchDecision.searchQuestion(from: history) {
                 activity = "Thinking…"
                 if await SearchDecision.needsSearch(query, away: usingAway) {
                     activity = "Searching the web…"
@@ -328,7 +332,10 @@ final class ChatStore {
                 activity = nil
             }
             // Fast 4B for short, simple messages; smart 9B for the rest (and whenever the 4B is down).
-            var tier = forceSmart ? ModelTier.smart : ModelRouter.tier(for: history, searched: searchContext != nil)
+            let pageText = sources?.contains { $0.content?.isEmpty == false } ?? false
+            var tier = forceSmart
+                ? ModelTier.smart
+                : ModelRouter.tier(for: history, searched: searchContext != nil, pageText: pageText)
             if tier == .fast && !fastOnline { tier = .smart }
             setModel(Self.label(for: tier == .fast ? fastModelID : modelID), replyID: replyID, in: conversationID)
             let request = try LlamaClient.chatRequest(

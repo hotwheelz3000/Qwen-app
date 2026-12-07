@@ -41,6 +41,8 @@ enum LlamaError: LocalizedError {
             "Wrong key. Paste the key from ~/models/key.txt in Settings."
         case .http(503, _):
             "The model is still loading on your Mac. Try again in a moment."
+        case let .http(_, body) where body.lowercased().contains("image") || body.lowercased().contains("multimodal"):
+            "Photos aren't set up on your Mac yet. Run the Mac installer again so it downloads the vision file."
         case let .http(code, body):
             "Server error \(code). \(body.prefix(300))"
         }
@@ -141,11 +143,20 @@ enum LlamaClient {
         ]
         if !ServerSettings.systemPrompt.isEmpty { system.append(ServerSettings.systemPrompt) }
         var messages: [RequestBody.Message] = [.init(role: "system", content: system.joined(separator: "\n\n"))]
-        messages += history.map { .init(role: $0.role.rawValue, content: $0.content) }
+        // Only the newest photo is sent (older ones would make every reply slow to start).
+        let newestPhoto = history.lastIndex { $0.imageData != nil }
+        messages += history.enumerated().map { offset, message in
+            if offset == newestPhoto, let data = message.imageData {
+                let text = message.content.isEmpty ? "What's in this photo?" : message.content
+                return .init(role: message.role.rawValue, content: text, imageData: data)
+            }
+            let text = message.imageData != nil ? "[photo] \(message.content)" : message.content
+            return .init(role: message.role.rawValue, content: text)
+        }
         // Search results go right in front of the latest question, where a small model weighs them most.
         if let searchContext, let last = messages.indices.last, messages[last].role == "user" {
             let question = messages[last].content
-            messages[last] = .init(role: "user", content: "\(searchContext)\n\nQuestion: \(question)")
+            messages[last] = .init(role: "user", content: "\(searchContext)\n\nQuestion: \(question)", imageData: messages[last].imageData)
         }
 
         var request = URLRequest(url: url, timeoutInterval: 600)
@@ -231,9 +242,34 @@ enum LlamaClient {
     }
 
     struct RequestBody: Encodable {
+        /// Text, or text plus a photo in OpenAI's content-parts form, which llama-server reads
+        /// when it was started with a vision file (--mmproj).
         struct Message: Encodable {
             let role: String
             let content: String
+            var imageData: Data?
+
+            private enum CodingKeys: String, CodingKey { case role, content }
+            private struct ImageURL: Encodable { let url: String }
+            private struct Part: Encodable {
+                let type: String
+                var text: String?
+                var image_url: ImageURL?
+            }
+
+            func encode(to encoder: Encoder) throws {
+                var container = encoder.container(keyedBy: CodingKeys.self)
+                try container.encode(role, forKey: .role)
+                if let imageData {
+                    let url = "data:image/jpeg;base64,\(imageData.base64EncodedString())"
+                    try container.encode([
+                        Part(type: "image_url", image_url: ImageURL(url: url)),
+                        Part(type: "text", text: content),
+                    ], forKey: .content)
+                } else {
+                    try container.encode(content, forKey: .content)
+                }
+            }
         }
 
         var model = "local"

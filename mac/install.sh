@@ -27,6 +27,19 @@ if ! launchctl print "$DOMAIN/$SERVER" >/dev/null 2>&1 && lsof -nP -iTCP:8080 -s
 fi
 
 mkdir -p "$DIR" "$AGENTS" "$LOGS"
+
+# The vision file lets the 9B read photos (about 0.9 GB, downloaded once).
+MMPROJ="$HOME/models/mmproj-Qwen3.5-9B-F16.gguf"
+if [ ! -f "$MMPROJ" ]; then
+    echo "Downloading the vision file for photo questions (about 0.9 GB)..."
+    if curl -fL --progress-bar -o "$MMPROJ.part" \
+        "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/mmproj-F16.gguf"; then
+        mv "$MMPROJ.part" "$MMPROJ"
+    else
+        rm -f "$MMPROJ.part"
+        echo "Couldn't download the vision file; photos stay off. Run this again later to retry." >&2
+    fi
+fi
 curl -fsSL "$REPO/start-server.sh" -o "$DIR/start-server.sh"
 curl -fsSL "$REPO/start-fast.sh" -o "$DIR/start-fast.sh"
 curl -fsSL "$REPO/control.js" -o "$DIR/control.js"

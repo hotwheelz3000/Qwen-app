@@ -95,27 +95,29 @@ enum WebSearch {
                 .trimmingCharacters(in: .whitespaces)
         }
         let news = site == nil && SearchDecision.isBreaking(question)
-        var outcome = try await searchWithFallback(query, news: news, site: site)
-        if outcome.results.isEmpty, site != nil, let more = try? await searchWithFallback(query, news: false, site: nil) {
+        let page = site != nil || SearchDecision.wantsPage(question)
+        var outcome = try await searchWithFallback(query, news: news, site: site, page: page)
+        if outcome.results.isEmpty, site != nil, let more = try? await searchWithFallback(query, news: false, site: nil, page: page) {
             outcome = more
         }
-        if site == nil, outcome.results.count < 3, let more = try? await searchWithFallback(freshQuery(question), news: false, site: nil) {
+        if site == nil, outcome.results.count < 3, let more = try? await searchWithFallback(freshQuery(question), news: false, site: nil, page: page) {
             var seen = Set(outcome.results.map(\.url))
             outcome.results += more.results.filter { seen.insert($0.url).inserted }
             outcome.summary = outcome.summary ?? more.summary
         }
-        if site == nil { outcome.results = ranked(outcome.results) }
+        // Page searches keep the provider's order: its best match is the page worth reading.
+        if !page { outcome.results = ranked(outcome.results) }
         return outcome
     }
 
     /// The chosen provider first; if it fails (out of searches, bad key), each other provider
     /// that has a key, in the order Tavily, Firecrawl, You.com.
-    private static func searchWithFallback(_ query: String, news: Bool, site: String?) async throws -> SearchOutcome {
+    private static func searchWithFallback(_ query: String, news: Bool, site: String?, page: Bool) async throws -> SearchOutcome {
         let order = [provider] + SearchProvider.allCases.filter { $0 != provider && !key(for: $0).isEmpty }
         var lastError: Error = WebSearchError.noKey(provider)
         for candidate in order {
             do {
-                return try await search(query, news: news, site: site, with: candidate)
+                return try await search(query, news: news, site: site, page: page, with: candidate)
             } catch {
                 lastError = error
             }
@@ -123,16 +125,14 @@ enum WebSearch {
         throw lastError
     }
 
-    private static func search(_ query: String, news: Bool, site: String?, with provider: SearchProvider) async throws -> SearchOutcome {
+    private static func search(_ query: String, news: Bool, site: String?, page: Bool, with provider: SearchProvider) async throws -> SearchOutcome {
         let key = key(for: provider)
         guard !key.isEmpty else { throw WebSearchError.noKey(provider) }
         let trimmed = String(query.prefix(380))
         switch provider {
-        case .tavily: return try await tavily(trimmed, news: news, site: site, key: key)
-        case .firecrawl: return SearchOutcome(results: try await firecrawl(trimmed, news: news, site: site, key: key), summary: nil)
-        case .you:
-            let scoped = site.map { "\(trimmed) site:\($0)" } ?? trimmed
-            return SearchOutcome(results: try await you(scoped, key: key), summary: nil)
+        case .tavily: return try await tavily(trimmed, news: news, site: site, page: page, key: key)
+        case .firecrawl: return SearchOutcome(results: try await firecrawl(trimmed, news: news, site: site, page: page, key: key), summary: nil)
+        case .you: return SearchOutcome(results: try await you(trimmed, site: site, page: page, key: key), summary: nil)
         }
     }
 
@@ -186,7 +186,7 @@ enum WebSearch {
     }
 
     // POST https://api.tavily.com/search
-    private static func tavily(_ query: String, news: Bool, site: String?, key: String) async throws -> SearchOutcome {
+    private static func tavily(_ query: String, news: Bool, site: String?, page: Bool, key: String) async throws -> SearchOutcome {
         struct Body: Encodable {
             let query: String
             let topic: String
@@ -216,9 +216,9 @@ enum WebSearch {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         var body = Body(query: query, topic: news ? "news" : "general")
-        if let site {
-            body.include_domains = [site]
-            body.max_results = 3
+        if let site { body.include_domains = [site] }
+        if page {
+            body.max_results = 4
             body.include_raw_content = "markdown"
         }
         request.httpBody = try JSONEncoder().encode(body)
@@ -258,7 +258,7 @@ enum WebSearch {
 
     // POST https://api.firecrawl.dev/v2/search
     // Web results carry `description`; news results carry `snippet` and `date` (e.g. "2 days ago").
-    private static func firecrawl(_ query: String, news: Bool, site: String?, key: String) async throws -> [SearchResult] {
+    private static func firecrawl(_ query: String, news: Bool, site: String?, page: Bool, key: String) async throws -> [SearchResult] {
         struct Format: Encodable { var type = "markdown" }
         struct Scrape: Encodable { var formats = [Format()] }
         struct Body: Encodable {
@@ -292,8 +292,9 @@ enum WebSearch {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         var body = Body(query: query, sources: news ? ["news", "web"] : ["web"])
-        if let site {
-            body.includeDomains = [site]
+        if let site { body.includeDomains = [site] }
+        if page {
+            // Each scraped page costs extra credits, so only the top two.
             body.limit = 2
             body.scrapeOptions = Scrape()
         }
@@ -310,42 +311,61 @@ enum WebSearch {
         }
     }
 
-    // POST https://ydc-index.io/v1/search
-    private static func you(_ query: String, key: String) async throws -> [SearchResult] {
+    // POST https://ydc-index.io/v1/search (header X-API-Key). Checked against You.com's docs:
+    // results.web[] has url, title, description, page_age; page text comes back under `contents`
+    // when `extraction` is asked for. Older responses had `snippets`, so both are read.
+    private static func you(_ query: String, site: String?, page: Bool, key: String) async throws -> [SearchResult] {
+        struct Extraction: Encodable { let extraction_mode: String }
         struct Body: Encodable {
             let query: String
-            var count = 5
+            var count = 6
+            var include_domains: [String]?
+            var extraction: Extraction?
         }
         struct Response: Decodable {
             struct Results: Decodable {
                 struct Item: Decodable {
+                    struct Contents: Decodable {
+                        let highlights: [String]?
+                        let markdown: String?
+                        let full_page: String?
+                        let text: String?
+                    }
+
                     let url: String?
                     let title: String?
                     let description: String?
                     let snippets: [String]?
                     let page_age: String?
+                    let contents: Contents?
                 }
 
                 let web: [Item]?
+                let news: [Item]?
             }
 
             let results: Results?
         }
 
         guard let url = URL(string: "https://ydc-index.io/v1/search") else { return [] }
-        var request = URLRequest(url: url, timeoutInterval: 20)
+        var request = URLRequest(url: url, timeoutInterval: page ? 30 : 20)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(key, forHTTPHeaderField: "X-API-Key")
-        request.httpBody = try JSONEncoder().encode(Body(query: query))
+        var body = Body(query: query, extraction: Extraction(extraction_mode: page ? "full_page" : "highlights"))
+        if let site { body.include_domains = [site] }
+        request.httpBody = try JSONEncoder().encode(body)
         let data = try await send(request)
         let response = try JSONDecoder().decode(Response.self, from: data)
-        return (response.results?.web ?? []).prefix(5).compactMap { item in
+        let items = (response.results?.news ?? []) + (response.results?.web ?? [])
+        return items.prefix(8).compactMap { item in
             guard let link = item.url else { return nil }
-            let text = ([item.description ?? ""] + (item.snippets ?? [])).filter { !$0.isEmpty }
+            let highlights = item.contents?.highlights ?? item.snippets ?? []
+            let text = ([item.description ?? ""] + highlights).filter { !$0.isEmpty }
+            let full = item.contents?.markdown ?? item.contents?.full_page ?? item.contents?.text
             return SearchResult(
                 title: item.title ?? link, url: link,
-                snippet: text.joined(separator: " "), date: item.page_age
+                snippet: text.joined(separator: " "), date: item.page_age, content: full
             )
         }
     }
@@ -381,7 +401,8 @@ enum WebSearch {
             lines.append("")
         }
         lines.append("Go with what the newest reliable sources agree on. When results disagree, the newest one is correct: older ones may describe something still in progress that has since finished.")
-        lines.append("Answer the question below from these results, in one to three sentences, unless it asks for a recipe, steps or a list: then give it in full from the page text.")
+        lines.append("Answer the question below from these results, in one to three sentences.")
+        lines.append("If it asks for a recipe, steps or instructions: pick the single best result that has the full page text and give its complete recipe or steps (ingredients with amounts, then numbered steps). Don't summarize or compare several options.")
         lines.append("No citation markers and no notes about sources. If they don't answer it, say so in one sentence.")
         return lines.joined(separator: "\n")
     }

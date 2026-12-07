@@ -37,6 +37,10 @@
             </array>
         </dict>
     </array>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Qwen listens when you tap the mic so you can speak your question.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Qwen turns what you say into text for your question.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Qwen connects to the AI model running on your Mac over your home Wi-Fi.</string>
 </dict>

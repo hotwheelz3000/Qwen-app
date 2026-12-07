@@ -10,11 +10,19 @@ enum ModelRouter {
         "brainstorm", "review", "translate", "outline",
     ]
 
-    static func tier(for history: [ChatMessage], searched: Bool) -> ModelTier {
-        if searched { return .smart }
+    /// `searched`: web results were added. `pageText`: whole pages were added (a recipe, steps,
+    /// a named website), which is long reading and goes to the 9B. Simple lookups (scores, dates,
+    /// who won) go to the 4B even with search results, so they come back in seconds.
+    static func tier(for history: [ChatMessage], searched: Bool, pageText: Bool = false) -> ModelTier {
+        if pageText { return .smart }
+        if history.last(where: { $0.role == .user })?.imageData != nil { return .smart }
         guard let last = history.last(where: { $0.role == .user })?.content.lowercased() else { return .smart }
-        if last.count > 160 || history.count > 8 { return .smart }
         if smartPhrases.contains(where: { last.contains($0) }) { return .smart }
+        if searched {
+            let words = last.split(whereSeparator: \.isWhitespace).count
+            return words <= 14 ? .fast : .smart
+        }
+        if last.count > 160 || history.count > 8 { return .smart }
         return .fast
     }
 }

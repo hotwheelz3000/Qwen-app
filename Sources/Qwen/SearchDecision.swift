@@ -35,6 +35,17 @@ enum SearchDecision {
         return !words.isDisjoint(with: breakingWords) || lower.contains("this week") || lower.contains("right now")
     }
 
+    /// Asks whose answer is a whole page (a recipe, steps), not a fact: those searches fetch page text.
+    private static let pageWords = [
+        "recipe", "ingredients", "instructions", "step by step", "steps to", "how to make", "how do i make",
+        "how to cook", "how to bake", "guide", "tutorial", "directions",
+    ]
+
+    static func wantsPage(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return pageWords.contains { lower.contains($0) }
+    }
+
     /// Phrases that ask for a search outright.
     private static let searchPhrases = [
         "search", "look up", "lookup", "google", "online", "on the web", "from the web", "the internet",
