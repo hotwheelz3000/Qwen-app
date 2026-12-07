@@ -25,16 +25,39 @@ struct SettingsView: View {
                 }
                 .listRowBackground(Theme.surface)
 
-                Section("Connection") {
+                Section {
                     HStack {
                         StatusDot(status: store.status)
                         Text(store.status.label)
                         Spacer()
-                        if checking {
+                        if checking || store.controlBusy {
                             ProgressView()
                         } else {
                             Button("Check") { check() }
                         }
+                    }
+                    if store.control != nil {
+                        HStack(spacing: 10) {
+                            controlButton("Start", systemImage: "play.fill", action: .start)
+                                .disabled(store.control?.running == true)
+                            controlButton("Stop", systemImage: "stop.fill", action: .stop)
+                                .disabled(store.control?.running != true)
+                            controlButton("Restart", systemImage: "arrow.clockwise", action: .restart)
+                        }
+                        .disabled(store.controlBusy)
+                    }
+                    if let error = store.controlError {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                } header: {
+                    Text("Server")
+                } footer: {
+                    if store.control == nil {
+                        Text("Start / Stop buttons appear once the helper is installed on your Mac (port 8081).")
+                    } else {
+                        Text("Helper connected. The server also starts by itself when the Mac logs in.")
                     }
                 }
                 .listRowBackground(Theme.surface)
@@ -117,6 +140,17 @@ struct SettingsView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(preset.name + (selected ? ", selected" : ""))
+    }
+
+    private func controlButton(_ title: String, systemImage: String, action: ControlAction) -> some View {
+        Button {
+            Task { await store.controlServer(action) }
+        } label: {
+            Label(title, systemImage: systemImage)
+                .font(.subheadline.weight(.medium))
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
     }
 
     private func plainField(_ prompt: String, text: Binding<String>) -> some View {

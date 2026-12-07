@@ -3,13 +3,15 @@ import SwiftUI
 
 /// Whether the server on the Mac answers, and with the right key.
 enum ServerStatus: Sendable {
-    case unknown, online, loading, offline, unauthorized
+    case unknown, online, loading, starting, stopped, offline, unauthorized
 
     var label: String {
         switch self {
         case .unknown: "Checking…"
         case .online: "Connected"
         case .loading: "Model is loading"
+        case .starting: "Starting server…"
+        case .stopped: "Server stopped"
         case .offline: "Can't reach your Mac"
         case .unauthorized: "Wrong key"
         }
@@ -19,7 +21,8 @@ enum ServerStatus: Sendable {
         switch self {
         case .unknown: .gray
         case .online: .green
-        case .loading: .yellow
+        case .loading, .starting: .yellow
+        case .stopped: .gray
         case .offline: .red
         case .unauthorized: .orange
         }
@@ -44,8 +47,41 @@ enum LlamaError: LocalizedError {
     }
 }
 
-/// Talks to llama-server's OpenAI-style API.
+/// What the control helper on the Mac reports about the server's LaunchAgent.
+struct ControlState: Decodable, Sendable {
+    let loaded: Bool
+    let running: Bool
+}
+
+enum ControlAction: String, Sendable {
+    case start, stop, restart
+}
+
+/// Talks to llama-server's OpenAI-style API, and to the control helper (mac/control.js).
 enum LlamaClient {
+    /// nil when the helper isn't installed or can't be reached.
+    static func controlState() async -> ControlState? {
+        guard let url = ServerSettings.controlEndpoint("/status") else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 4)
+        authorize(&request)
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200
+        else { return nil }
+        return try? JSONDecoder().decode(ControlState.self, from: data)
+    }
+
+    static func control(_ action: ControlAction) async throws {
+        guard let url = ServerSettings.controlEndpoint("/" + action.rawValue) else { throw LlamaError.noServer }
+        var request = URLRequest(url: url, timeoutInterval: 20)
+        request.httpMethod = "POST"
+        authorize(&request)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if code != 200 {
+            throw LlamaError.http(code, String(data: data, encoding: .utf8) ?? "")
+        }
+    }
+
     /// /v1/models needs the key, so it also tells a wrong key apart from a dead server.
     static func status() async -> ServerStatus {
         guard let url = ServerSettings.endpoint("/v1/models") else { return .offline }

@@ -1,1 +1,1 @@
-New look: greeting screen, cleaner chat with formatted replies and code blocks, a rounded message box, thinking dots, copy and retry under replies, and a chat list in the menu. Settings now has Appearance (Auto / Light / Dark) and accent colors, including a custom color. New app icon.
+Start, stop and restart the server on your Mac from the app (Settings, or the Start button on the home screen when it's stopped). Needs the Mac helper from mac/install.sh, which also starts the server automatically at login.

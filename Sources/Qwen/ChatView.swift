@@ -76,8 +76,10 @@ struct ChatView: View {
     }
 }
 
-/// Shown when no chat is open.
+/// Shown when no chat is open. Offers to start the server when it's stopped.
 struct Greeting: View {
+    @Environment(ChatStore.self) private var store
+
     var body: some View {
         VStack(spacing: 14) {
             Image(systemName: "sparkle")
@@ -89,6 +91,25 @@ struct Greeting: View {
             Text("Running on your Mac")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+
+            if store.status == .stopped || store.status == .starting {
+                Button {
+                    Task { await store.controlServer(.start) }
+                } label: {
+                    HStack(spacing: 8) {
+                        if store.controlBusy || store.status == .starting {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "play.fill")
+                        }
+                        Text(store.status == .starting ? "Starting server…" : "Start server")
+                    }
+                    .padding(.horizontal, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(store.controlBusy || store.status == .starting)
+                .padding(.top, 8)
+            }
         }
         .padding()
     }

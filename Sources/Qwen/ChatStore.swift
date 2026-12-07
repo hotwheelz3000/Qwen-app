@@ -10,6 +10,11 @@ final class ChatStore {
     /// The chat on screen. nil shows the greeting; the chat is made on the first send.
     var currentID: UUID?
     var status: ServerStatus = .unknown
+    /// The control helper's view of the server; nil when the helper can't be reached.
+    var control: ControlState?
+    /// A Start / Stop / Restart is in progress.
+    var controlBusy = false
+    var controlError: String?
 
     private var streamTask: Task<Void, Never>?
     private let fileURL = URL.documentsDirectory.appending(path: "conversations.json")
@@ -34,7 +39,35 @@ final class ChatStore {
     }
 
     func refreshStatus() async {
-        status = await LlamaClient.status()
+        async let server = LlamaClient.status()
+        async let helper = LlamaClient.controlState()
+        let (serverStatus, helperState) = await (server, helper)
+        control = helperState
+        if let helperState, serverStatus == .offline {
+            status = helperState.running ? .starting : .stopped
+        } else {
+            status = serverStatus
+        }
+    }
+
+    /// Start / stop / restart the server through the helper, then wait until it answers (or is gone).
+    func controlServer(_ action: ControlAction) async {
+        guard !controlBusy else { return }
+        controlBusy = true
+        controlError = nil
+        defer { controlBusy = false }
+        do {
+            try await LlamaClient.control(action)
+            if action != .stop { status = .starting }
+            for _ in 0..<45 {
+                await refreshStatus()
+                if action == .stop ? status != .online : status == .online { break }
+                try? await Task.sleep(for: .seconds(2))
+            }
+        } catch {
+            controlError = "Couldn't reach the helper on your Mac. \(error.localizedDescription)"
+            await refreshStatus()
+        }
     }
 
     /// Sends in the current chat, starting a new one if none is open.
