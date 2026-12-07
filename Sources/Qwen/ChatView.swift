@@ -170,7 +170,7 @@ struct MessageRow: View {
         } else {
             VStack(alignment: .leading, spacing: Theme.space3) {
                 HStack(spacing: Theme.space2) {
-                    Readout(text: store.modelLabel, highlighted: true)
+                    Readout(text: message.calculated == true ? "CALC" : store.modelLabel, highlighted: true)
                 }
 
                 if message.content.isEmpty && isStreaming {

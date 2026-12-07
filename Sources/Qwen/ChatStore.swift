@@ -158,6 +158,15 @@ final class ChatStore {
         if conversations[index].title == Conversation.untitled {
             conversations[index].title = String(trimmed.prefix(40))
         }
+        // Plain math is answered exactly here, whatever the chat was about.
+        if let result = Calculator.answer(trimmed) {
+            var reply = ChatMessage(role: .assistant, content: result)
+            reply.calculated = true
+            conversations[index].messages.append(reply)
+            conversations[index].updatedAt = Date()
+            save()
+            return
+        }
         startReply(at: index)
     }
 

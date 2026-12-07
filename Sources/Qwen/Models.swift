@@ -20,6 +20,8 @@ struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     var searchNote: String?
     /// The app was sent to the background and the reply was cut off; it resumes when the app is back.
     var interrupted: Bool?
+    /// Worked out by the app's calculator, not the model.
+    var calculated: Bool?
 }
 
 struct ReplyStats: Codable, Hashable, Sendable {
