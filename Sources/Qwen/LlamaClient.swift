@@ -132,7 +132,10 @@ enum LlamaClient {
         }
         // Today's date always goes first, so the model doesn't assume it's still its training year.
         let today = Date().formatted(date: .complete, time: .omitted)
-        var system = ["Today's date is \(today)."]
+        var system = [
+            "Today's date is \(today).",
+            "Answer directly: lead with the answer, keep it short, no preamble, no closing notes or caveats unless they matter. Add detail only when asked.",
+        ]
         if !ServerSettings.systemPrompt.isEmpty { system.append(ServerSettings.systemPrompt) }
         if let searchContext { system.append(searchContext) }
         var messages: [RequestBody.Message] = [.init(role: "system", content: system.joined(separator: "\n\n"))]

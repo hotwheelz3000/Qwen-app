@@ -180,7 +180,8 @@ enum WebSearch {
     static func context(for results: [SearchResult]) -> String {
         var lines = [
             "Web search results for the user's latest message are below. Answer from them, preferring the newest.",
-            "Cite sources inline as [1], [2]. If they don't answer the question, say so instead of guessing.",
+            "Give only the answer, in one to three sentences. No citation markers, no notes about sources, dates or seasons unless asked.",
+            "If the results don't answer the question, say so in one sentence instead of guessing.",
             "",
         ]
         for (index, result) in results.enumerated() {

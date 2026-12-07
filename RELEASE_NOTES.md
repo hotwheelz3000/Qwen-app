@@ -1,1 +1,1 @@
-Greeting is centred with nothing under it. The model readout shows just the model name (it was showing the full path on the Mac). Start / Stop / Restart in Settings are tiles that don't wrap at large text sizes.
+Plainer answers: Qwen now gives just the answer, short, without notes or citation markers. Sources moved into a small "5 sources" pill under the reply; tap it to see them. Also: the greeting is centred, and the model readout shows only the model name.

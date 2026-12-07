@@ -151,6 +151,7 @@ struct MessageRow: View {
 
     @Environment(ChatStore.self) private var store
     @State private var copied = false
+    @State private var showSources = false
 
     var body: some View {
         if message.role == .user {
@@ -170,9 +171,6 @@ struct MessageRow: View {
             VStack(alignment: .leading, spacing: Theme.space3) {
                 HStack(spacing: Theme.space2) {
                     Readout(text: store.modelLabel, highlighted: true)
-                    if message.sources?.isEmpty == false {
-                        Readout(text: "\(message.sources?.count ?? 0) SOURCES")
-                    }
                 }
 
                 if message.content.isEmpty && isStreaming {
@@ -206,9 +204,6 @@ struct MessageRow: View {
                         .font(.caption)
                         .foregroundStyle(Theme.textMuted)
                 }
-                if let sources = message.sources, !sources.isEmpty, !message.content.isEmpty {
-                    SourcesList(sources: sources)
-                }
                 if !isStreaming {
                     actions
                         .transition(.opacity)
@@ -227,6 +222,29 @@ struct MessageRow: View {
 
     private var actions: some View {
         HStack(spacing: Theme.space1) {
+            if let sources = message.sources, !sources.isEmpty, !message.content.isEmpty {
+                Button {
+                    showSources = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "globe")
+                        Text(sources.count == 1 ? "1 source" : "\(sources.count) sources")
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.textMuted)
+                    .padding(.horizontal, Theme.space3)
+                    .frame(height: 30)
+                    .background(Theme.raised, in: Capsule())
+                    .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+                    .frame(minHeight: Theme.controlSize)
+                    .contentShape(Rectangle())
+                }
+                .padding(.leading, Theme.space3)
+                .padding(.trailing, Theme.space1)
+                .sheet(isPresented: $showSources) {
+                    SourcesSheet(sources: sources)
+                }
+            }
             if !message.isError {
                 Button {
                     #if canImport(UIKit)
@@ -266,6 +284,33 @@ struct MessageRow: View {
         .foregroundStyle(Theme.textFaint)
         .buttonStyle(PressStyle())
         .padding(.leading, -Theme.space3)
+    }
+}
+
+/// The web results behind a reply, opened from its sources pill.
+struct SourcesSheet: View {
+    let sources: [SearchResult]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                SourcesList(sources: sources)
+                    .padding(Theme.space4)
+            }
+            .background(Theme.background.ignoresSafeArea())
+            .navigationTitle("Sources")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 
