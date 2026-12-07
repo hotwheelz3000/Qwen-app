@@ -1,0 +1,13 @@
+{
+  "_about": "Read by the Qwen app at launch and when it comes back to the foreground. Changes here reach the app without a new build. Every field is optional; leave one out to use the app's built-in value.",
+  "searchWords": [],
+  "noSearchWords": [],
+  "pageWords": [],
+  "systemLines": [],
+  "answerRules": [],
+  "maxResults": 4,
+  "snippetChars": 400,
+  "pageChars": 3000,
+  "espn": true,
+  "brain": true
+}

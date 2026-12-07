@@ -1,0 +1,453 @@
+// Qwen brain: decides whether to search, searches the web, picks the model and builds the prompt,
+// then streams the model's reply back to the app. Runs as the com.hotwheelz3000.qwen-brain
+// LaunchAgent on port 8083, updated from GitHub by update.sh, so changes here reach the app
+// without a new app build. Node standard library only (needs Node 18+ for fetch).
+//
+// The app sends: POST /v1/chat/completions with the server key, the search keys in headers
+// (X-Tavily-Key, X-Firecrawl-Key, X-You-Key, X-Search-Provider) and
+// { messages, qwen: { searchAuto, forceSmart, systemPrompt, reuse: { sources, summary } } }.
+// It gets back the model's OpenAI-style stream, with extra lines first:
+//   data: {"qwen":{"activity":"Searching the web…"}}
+//   data: {"qwen":{"model":"QWEN3 4B","sources":[...],"summary":"...","note":"..."}}
+'use strict';
+const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+
+const VERSION = '1';
+const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
+const SMART = 'http://127.0.0.1:8080';
+const FAST = 'http://127.0.0.1:8082';
+const KEY_FILE = path.join(os.homedir(), 'models', 'key.txt');
+
+const log = (...parts) => console.log(new Date().toISOString(), ...parts);
+const readKey = () => {
+  try { return fs.readFileSync(KEY_FILE, 'utf8').trim(); } catch { return ''; }
+};
+
+function authorized(req) {
+  const key = readKey();
+  const header = req.headers.authorization || '';
+  const given = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+  if (!key || given.length !== key.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(given), Buffer.from(key));
+}
+
+// ---------- When to search (same rules as the app's SearchDecision) ----------
+
+const FRESH_WORDS = new Set(['latest', 'today', 'tonight', 'yesterday', 'tomorrow', 'news', 'current', 'currently',
+  'recent', 'recently', 'now', 'score', 'scores', 'standings', 'price', 'prices', 'stock', 'weather', 'forecast',
+  'election', 'schedule', 'released', 'release', 'update', 'trending', 'won', 'wins', 'winner', '2024', '2025',
+  '2026', '2027', 'upcoming', 'live', 'rumor', 'rumors', 'playoffs', 'finals']);
+const FRESH_PHRASES = ['who won', 'who is the', "who's the", 'right now', 'this week', 'this month', 'this year',
+  'last night', 'last week', 'how much is', 'how much does', 'what happened', 'is it true', 'when does', 'when is',
+  'box office', 'new album', 'new song'];
+const OFFLINE_STARTS = ['write', 'rewrite', 'summarize', 'translate', 'fix', 'help me write', 'poem', 'story',
+  'draft', 'brainstorm', 'calculate', 'proofread', 'reword'];
+const BREAKING = new Set(['today', 'tonight', 'yesterday', 'now', 'live', 'breaking', 'latest', 'score', 'scores']);
+const PAGE_WORDS = ['recipe', 'ingredients', 'instructions', 'step by step', 'steps to', 'how to make',
+  'how do i make', 'how to cook', 'how to bake', 'guide', 'tutorial', 'directions', 'scores', 'results',
+  'standings', 'schedule', 'scoreboard'];
+const SEARCH_PHRASES = ['search', 'look up', 'lookup', 'google', 'online', 'on the web', 'from the web',
+  'the internet', 'website', 'web site', 'find me', 'link to'];
+const FOLLOW_UP = ['what about', 'how about', 'and ', 'also', 'more', 'from the', 'from ', 'on the web', 'search',
+  'look it up', 'same', 'that', 'this', 'it ', 'them', 'those', 'why', 'really', 'source', 'where'];
+const ACKS = new Set(['thanks', 'thank you', 'thx', 'ty', 'ok', 'okay', 'k', 'cool', 'nice', 'great', 'lol', 'lmao',
+  'yes', 'no', 'yep', 'nope', 'got it', 'perfect', 'awesome', 'bet', 'word', 'good', 'wow', 'hi', 'hello', 'hey']);
+
+const wordsOf = (text) => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean));
+
+function site(text) {
+  const lower = text.toLowerCase().replace(/\s+\.\s*/g, '.');
+  const all = [...lower.matchAll(/\b((?:[a-z0-9-]+\.)+(?:com|org|net|io|co|gov|edu|tv|dev|app|me|us|uk|ca|news|info|ai|fm))\b/g)];
+  if (!all.length) return null;
+  return all[all.length - 1][1].replace(/^www\./, '');
+}
+
+function fromKeywords(text) {
+  const lower = text.toLowerCase();
+  if (site(text) || SEARCH_PHRASES.some((p) => lower.includes(p))) return true;
+  const words = wordsOf(text);
+  if ([...words].some((w) => FRESH_WORDS.has(w))) return true;
+  if (FRESH_PHRASES.some((p) => lower.includes(p))) return true;
+  if (OFFLINE_STARTS.some((p) => lower.startsWith(p))) return false;
+  return null;
+}
+
+async function needsSearch(text) {
+  const decided = fromKeywords(text);
+  if (decided !== null) return decided;
+  const system = 'You decide whether answering a message needs a web search. Answer yes for: anything about the '
+    + 'current state of the world (who holds a role, prices, scores, news, laws, what exists now, latest versions), '
+    + 'specific products, people, places, businesses, websites, events, recipes or reviews, and anything you are '
+    + 'not certain of. Answer no only for timeless knowledge (definitions, how something works, settled history, '
+    + 'science, math) and for writing or chat. When in doubt, answer yes. Reply with only yes or no.';
+  const answer = await complete(system, text.slice(0, 600), 3);
+  return answer === null ? true : answer.toLowerCase().includes('yes');
+}
+
+function searchQuestion(messages) {
+  const asks = messages.filter((m) => m.role === 'user').map((m) => String(m.content || ''));
+  if (!asks.length) return null;
+  const last = asks[asks.length - 1];
+  const lower = last.toLowerCase().trim();
+  if (ACKS.has(lower.replace(/[^\p{L}\p{N} ]/gu, '').trim())) return null;
+  if (asks.length < 2) return last;
+  const count = lower.split(/\s+/).filter(Boolean).length;
+  const followUp = count <= 4 || (count <= 10 && FOLLOW_UP.some((p) => lower.startsWith(p)));
+  return followUp ? `${asks[asks.length - 2]}\nFollow-up: ${last}` : last;
+}
+
+const wantsPage = (text) => PAGE_WORDS.some((w) => text.toLowerCase().includes(w));
+const isBreaking = (text) => [...wordsOf(text)].some((w) => BREAKING.has(w)) || /this week|right now/i.test(text);
+
+function dayString(date) {
+  return date.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' });
+}
+
+function freshQuery(query) {
+  const now = new Date();
+  const early = now.getHours() < 5;
+  const today = new Date(now); if (early) today.setDate(today.getDate() - 1);
+  const yesterday = new Date(today); yesterday.setDate(yesterday.getDate() - 1);
+  let q = query.replace(/’/g, "'")
+    .replace(/\blast night'?s?\b|\byesterday'?s?\b/gi, dayString(early ? today : yesterday))
+    .replace(/\btonight'?s?\b|\btoday'?s?\b/gi, dayString(today));
+  if (/\b(19|20)\d{2}\b/.test(q)) return q;
+  return `${q} (as of ${now.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })})`;
+}
+
+// ---------- Talking to the models ----------
+
+function modelHeaders() {
+  const key = readKey();
+  return { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) };
+}
+
+async function online(base) {
+  try {
+    const res = await fetch(`${base}/v1/models`, { headers: modelHeaders(), signal: AbortSignal.timeout(2000) });
+    return res.ok;
+  } catch { return false; }
+}
+
+async function modelName(base) {
+  try {
+    const res = await fetch(`${base}/v1/models`, { headers: modelHeaders(), signal: AbortSignal.timeout(3000) });
+    const body = await res.json();
+    const file = String(body.data?.[0]?.id || '').split('/').pop().replace('.gguf', '');
+    return file.split('-').slice(0, 2).join(' ').toUpperCase() || 'QWEN';
+  } catch { return 'QWEN'; }
+}
+
+// One short reply at temperature 0, from the fast model if it's up, else the smart one.
+async function complete(system, user, maxTokens) {
+  for (const base of [FAST, SMART]) {
+    try {
+      const res = await fetch(`${base}/v1/chat/completions`, {
+        method: 'POST',
+        headers: modelHeaders(),
+        signal: AbortSignal.timeout(base === FAST ? 15000 : 25000),
+        body: JSON.stringify({
+          model: 'local', max_tokens: maxTokens, temperature: 0, stream: false,
+          messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+        }),
+      });
+      if (!res.ok) continue;
+      const body = await res.json();
+      const text = body.choices?.[0]?.message?.content;
+      if (typeof text === 'string') return text.trim();
+    } catch { /* try the next model */ }
+  }
+  return null;
+}
+
+async function rewriteQuery(question) {
+  const today = dayString(new Date());
+  const system = `Today is ${today}. Rewrite the user's message as a web search query: 2 to 6 specific keywords, `
+    + 'typos fixed, no question words or filler. If it asks about something recent, the latest or current state '
+    + 'of something, add the year it most likely refers to. If the message has a "Follow-up:" line, search for what '
+    + 'the follow-up asks about the earlier message. Reply with only the query.';
+  let q = await complete(system, question.slice(-600), 24);
+  if (!q) return null;
+  q = q.split('\n')[0].replace(/^[\s"'`.]+|[\s"'`.]+$/g, '');
+  return q.length >= 3 ? q : null;
+}
+
+// ---------- Web search providers ----------
+
+async function post(url, headers, body, timeout) {
+  const res = await fetch(url, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(timeout),
+  });
+  if (!res.ok) throw new Error(`search error ${res.status}`);
+  return res.json();
+}
+
+const providers = {
+  async tavily(query, { news, site: domain, page }, key) {
+    const body = { query, topic: news ? 'news' : 'general', max_results: 8, search_depth: 'basic',
+      include_answer: 'basic', include_published_date: true };
+    if (domain) body.include_domains = [domain];
+    if (page) { body.max_results = 4; body.include_raw_content = 'markdown'; }
+    const data = await post('https://api.tavily.com/search', { Authorization: `Bearer ${key}` }, body, 20000);
+    return {
+      results: (data.results || []).filter((r) => r.url).map((r) => ({
+        title: r.title || r.url, url: r.url, snippet: r.content || '', date: r.published_date || null,
+        content: r.raw_content || null,
+      })),
+      summary: (data.answer || '').trim() || null,
+    };
+  },
+  async firecrawl(query, { news, site: domain, page }, key) {
+    const body = { query, sources: news ? ['news', 'web'] : ['web'], limit: 6, country: 'US' };
+    if (domain) body.includeDomains = [domain];
+    if (page) { body.limit = 2; body.scrapeOptions = { formats: [{ type: 'markdown' }] }; }
+    const data = await post('https://api.firecrawl.dev/v2/search', { Authorization: `Bearer ${key}` }, body, 25000);
+    const items = [...(data.data?.news || []), ...(data.data?.web || [])];
+    return {
+      results: items.filter((r) => r.url).map((r) => ({
+        title: r.title || r.url, url: r.url, snippet: r.snippet || r.description || '', date: r.date || null,
+        content: r.markdown || null,
+      })),
+      summary: null,
+    };
+  },
+  async you(query, { site: domain, page }, key) {
+    const body = { query, count: 6, extraction: { extraction_mode: page ? 'full_page' : 'highlights' } };
+    if (domain) body.include_domains = [domain];
+    const data = await post('https://ydc-index.io/v1/search', { 'X-API-Key': key }, body, page ? 30000 : 20000);
+    const items = [...(data.results?.news || []), ...(data.results?.web || [])].slice(0, 8);
+    return {
+      results: items.filter((r) => r.url).map((r) => {
+        const highlights = r.contents?.highlights || r.snippets || [];
+        return {
+          title: r.title || r.url, url: r.url, snippet: [r.description || '', ...highlights].filter(Boolean).join(' '),
+          date: r.page_age || null, content: r.contents?.markdown || r.contents?.full_page || r.contents?.text || null,
+        };
+      }),
+      summary: null,
+    };
+  },
+};
+
+async function searchWithFallback(query, options, keys, first) {
+  const order = [first, ...['tavily', 'firecrawl', 'you'].filter((p) => p !== first && keys[p])];
+  let lastError = new Error(`Add your ${first} key in Settings to search the web.`);
+  for (const name of order) {
+    if (!keys[name]) continue;
+    try { return await providers[name](query.slice(0, 380), options, keys[name]); } catch (error) { lastError = error; }
+  }
+  throw lastError;
+}
+
+const RELIABLE = ['apnews.com', 'reuters.com', 'bbc.com', 'bbc.co.uk', 'npr.org', 'nytimes.com', 'wsj.com',
+  'washingtonpost.com', 'theguardian.com', 'bloomberg.com', 'cnbc.com', 'cnn.com', 'nbcnews.com', 'cbsnews.com',
+  'abcnews.go.com', 'wikipedia.org', 'britannica.com', 'nba.com', 'nfl.com', 'mlb.com', 'nhl.com', 'espn.com',
+  'cbssports.com', 'si.com', 'theathletic.com', 'apple.com', 'who.int', 'nature.com', 'billboard.com',
+  'variety.com', 'hollywoodreporter.com', 'theverge.com', 'techcrunch.com'];
+const LOW = ['x.com', 'twitter.com', 'facebook.com', 'instagram.com', 'tiktok.com', 'reddit.com', 'quora.com',
+  'pinterest.com', 'youtube.com', 'threads.net', 'medium.com', 'vocal.media'];
+
+function tier(url) {
+  let host = '';
+  try { host = new URL(url).host.replace(/^www\./, '').toLowerCase(); } catch { return 1; }
+  const matches = (list) => list.some((d) => host === d || host.endsWith(`.${d}`));
+  if (host.endsWith('.gov') || host.endsWith('.edu') || matches(RELIABLE)) return 0;
+  return matches(LOW) ? 2 : 1;
+}
+
+function ranked(results) {
+  return results.map((r, i) => ({ r, i, t: tier(r.url), d: Date.parse(r.date || '') || null }))
+    .sort((a, b) => {
+      if ((a.t === 2) !== (b.t === 2)) return a.t === 2 ? 1 : -1;
+      if (a.d && b.d && a.d !== b.d) return b.d - a.d;
+      if (a.d && !b.d) return -1;
+      if (!a.d && b.d) return 1;
+      return a.t !== b.t ? a.t - b.t : a.i - b.i;
+    }).map((x) => x.r);
+}
+
+async function search(question, keys, provider) {
+  const domain = site(question);
+  const plain = question.split(/\s+/).filter(Boolean).length <= 8 && !question.includes('Follow-up:');
+  let query = plain ? freshQuery(question) : (await rewriteQuery(question)) || freshQuery(question);
+  if (domain) query = query.split(domain).join('').trim();
+  const news = !domain && isBreaking(question);
+  const page = Boolean(domain) || wantsPage(question);
+  let outcome = await searchWithFallback(query, { news, site: domain, page }, keys, provider);
+  if (!outcome.results.length && domain) {
+    try { outcome = await searchWithFallback(query, { news: false, site: null, page }, keys, provider); } catch { /* keep */ }
+  }
+  if (!domain && outcome.results.length < 3) {
+    try {
+      const more = await searchWithFallback(freshQuery(question), { news: false, site: null, page }, keys, provider);
+      const seen = new Set(outcome.results.map((r) => r.url));
+      outcome.results.push(...more.results.filter((r) => !seen.has(r.url)));
+      outcome.summary = outcome.summary || more.summary;
+    } catch { /* keep what we have */ }
+  }
+  if (!page) outcome.results = ranked(outcome.results);
+  return outcome;
+}
+
+function cleanPage(text, limit = 3000) {
+  let page = text.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/https?:\/\/\S+/g, '').replace(/<[^>]+>/g, '');
+  const lines = page.split('\n').map((l) => l.trim()).filter((l) => l
+    && (l.split(' ').length >= 4 || /\d/.test(l) || l.startsWith('#')));
+  let joined = lines.join('\n');
+  const start = joined.search(/ingredient|instructions|step 1/i);
+  if (start > 0) joined = joined.slice(Math.max(0, start - 200));
+  return joined.slice(0, Math.max(limit, 500));
+}
+
+function context(results, summary) {
+  const lines = ['Web search results (they are newer than your training data: trust them over what you remember):', ''];
+  if (summary) lines.push(`Search summary: ${summary}`, '');
+  lines.push('Results are listed newest first, with social posts and forums last.', '');
+  const top = results.slice(0, 4);
+  const pageIndex = top.findIndex((r) => (r.content || '').length > 400);
+  top.forEach((r, i) => {
+    lines.push(`[${i + 1}] ${r.title}${r.date ? ` (published ${r.date})` : ''}`);
+    lines.push(i === pageIndex ? cleanPage(r.content) : String(r.snippet || '').slice(0, 400), '');
+  });
+  lines.push('Go with what the newest reliable sources agree on. When results disagree, the newest one is correct: older ones may describe something still in progress that has since finished.');
+  lines.push('Answer the question below from these results, in one to three sentences.');
+  lines.push('If it asks for scores or results: list every game you find, one per line (winner first with the score), not just one.');
+  lines.push("If it asks for a recipe, steps or instructions: pick the single best result that has the full page text and give its complete recipe or steps (ingredients with amounts, then numbered steps). Don't summarize or compare several options.");
+  lines.push("No citation markers and no notes about sources. If they don't answer it, say so in one sentence.");
+  return lines.join('\n');
+}
+
+// ---------- Which model ----------
+
+const SMART_PHRASES = ['explain', 'why ', 'how does', 'how do', 'how can', 'how to', 'compare', 'difference',
+  'versus', ' vs', 'write', 'rewrite', 'essay', 'story', 'poem', 'lyrics', 'code', 'script', 'function', 'debug',
+  'plan', 'analy', 'summar', 'steps', 'recipe', 'pros and cons', 'should i', 'help me', 'list', 'ideas',
+  'brainstorm', 'review', 'translate', 'outline'];
+
+function pickTier(messages, searched, pageText) {
+  if (pageText) return 'fast';
+  const last = String([...messages].reverse().find((m) => m.role === 'user')?.content || '').toLowerCase();
+  if (searched) {
+    const reading = ['recipe', 'steps', 'list', 'how to'];
+    if (SMART_PHRASES.filter((p) => !reading.includes(p)).some((p) => last.includes(p))) return 'smart';
+    return last.split(/\s+/).filter(Boolean).length <= 14 ? 'fast' : 'smart';
+  }
+  if (last.length > 160 || messages.length > 8) return 'smart';
+  if (SMART_PHRASES.some((p) => last.includes(p))) return 'smart';
+  return 'fast';
+}
+
+// ---------- The chat endpoint ----------
+
+function systemPrompt(extra) {
+  const today = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+  const lines = [
+    `Today's date is ${today}.`,
+    'Answer directly: lead with the answer, keep it short, no preamble, no closing notes or caveats unless they matter. Add detail only when asked.',
+    "This app searches the web for you when a question needs it. Never say you can't browse or access the internet. If you don't know something, say so in one sentence.",
+  ];
+  if (extra) lines.push(extra);
+  return lines.join('\n\n');
+}
+
+async function chat(req, res) {
+  let raw = '';
+  for await (const chunk of req) raw += chunk;
+  const body = JSON.parse(raw || '{}');
+  const options = body.qwen || {};
+  const history = (body.messages || []).filter((m) => m && m.role && typeof m.content === 'string');
+  const keys = {
+    tavily: req.headers['x-tavily-key'] || '', firecrawl: req.headers['x-firecrawl-key'] || '',
+    you: req.headers['x-you-key'] || '',
+  };
+  const provider = ['tavily', 'firecrawl', 'you'].includes(req.headers['x-search-provider'])
+    ? req.headers['x-search-provider'] : 'tavily';
+
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+  const meta = (data) => res.write(`data: ${JSON.stringify({ qwen: data })}\n\n`);
+  let closed = false;
+  res.on('close', () => { closed = true; });
+
+  let sources = options.reuse?.sources || null;
+  let summary = options.reuse?.summary || null;
+  let note = null;
+  if (!sources && options.searchAuto !== false) {
+    const question = searchQuestion(history);
+    if (question) {
+      meta({ activity: 'Thinking…' });
+      if (await needsSearch(question)) {
+        meta({ activity: 'Searching the web…' });
+        try {
+          const outcome = await search(question, keys, provider);
+          sources = outcome.results;
+          summary = outcome.summary;
+          if (!sources.length) note = 'No web results found.';
+        } catch (error) {
+          note = String(error.message || error);
+        }
+      }
+    }
+  }
+  if (closed) return;
+
+  const messages = [{ role: 'system', content: systemPrompt(options.systemPrompt) }, ...history];
+  const searched = Boolean(sources && sources.length);
+  if (searched) {
+    meta({ activity: 'Reading results…' });
+    const last = messages.length - 1;
+    if (messages[last].role === 'user') {
+      messages[last] = { role: 'user', content: `${context(sources, summary)}\n\nQuestion: ${messages[last].content}` };
+    }
+  }
+  const pageText = Boolean(sources && sources.some((s) => (s.content || '').length > 0));
+  let chosen = options.forceSmart ? 'smart' : pickTier(history, searched, pageText);
+  if (chosen === 'fast' && !(await online(FAST))) chosen = 'smart';
+  const base = chosen === 'fast' ? FAST : SMART;
+  // The app keeps the sources without page text (it only shows titles and links).
+  const shown = searched ? sources.map(({ content, ...rest }) => rest) : null;
+  meta({ model: await modelName(base), sources: shown, summary, note, activity: null });
+
+  const upstream = await fetch(`${base}/v1/chat/completions`, {
+    method: 'POST', headers: modelHeaders(),
+    body: JSON.stringify({ model: 'local', messages, stream: true }),
+  });
+  if (!upstream.ok || !upstream.body) {
+    const text = await upstream.text().catch(() => '');
+    res.write(`data: ${JSON.stringify({ qwen: { error: `Model error ${upstream.status}. ${text.slice(0, 200)}` } })}\n\n`);
+    return res.end();
+  }
+  for await (const piece of upstream.body) {
+    if (closed) break;
+    res.write(piece);
+  }
+  res.end();
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = req.url.split('?')[0];
+  if (!authorized(req)) {
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    return res.end('{"error":"wrong key"}');
+  }
+  try {
+    if (req.method === 'GET' && url === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(JSON.stringify({ ok: true, version: VERSION }));
+    }
+    if (req.method === 'POST' && url === '/v1/chat/completions') return await chat(req, res);
+    res.writeHead(404, { 'Content-Type': 'application/json' });
+    return res.end('{"error":"not found"}');
+  } catch (error) {
+    log('error', error);
+    if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ error: String(error) }));
+  }
+});
+
+server.listen(PORT, '0.0.0.0', () => log(`Qwen brain ${VERSION} listening on ${PORT}`));

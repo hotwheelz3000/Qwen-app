@@ -29,6 +29,8 @@ final class ChatStore {
     /// The fast model's file name (port 8082); nil when it isn't running.
     var fastModelID: String?
     var fastOnline = false
+    /// The brain (mac/brain.js, port 8083) answers: it does search and model choice on the Mac.
+    var brainOnline = false
     /// What the reply being made is doing ("Searching the web…"), shown with the thinking dots.
     var activity: String?
 
@@ -48,6 +50,7 @@ final class ChatStore {
 
     init() {
         load()
+        Task { await RemoteConfig.refresh() }
     }
 
     var sorted: [Conversation] {
@@ -120,6 +123,7 @@ final class ChatStore {
             modelID = await LlamaClient.modelID(away: away)
         }
         fastOnline = await LlamaClient.status(away: away, tier: .fast) == .online
+        brainOnline = RemoteConfig.current.brain != false && (await LlamaClient.brainOnline(away: away))
         if fastOnline, fastModelID == nil {
             fastModelID = await LlamaClient.modelID(away: away, tier: .fast)
         }
@@ -232,7 +236,10 @@ final class ChatStore {
                 resumeID = nil
                 resume(id)
             }
-            Task { await refreshStatus() }
+            Task {
+                await RemoteConfig.refresh()
+                await refreshStatus()
+            }
         } else if streamingID != nil {
             backgroundedDuringStream = true
             beginBackgroundTask()
@@ -281,12 +288,26 @@ final class ChatStore {
 
     private func stream(
         history: [ChatMessage], conversationID: UUID, replyID: UUID, reuseSources: SearchOutcome?,
-        forceSmart: Bool = false
+        forceSmart: Bool = false, allowBrain: Bool = true
     ) async {
         let started = Date()
+        var usedBrain = false
         var firstToken: Date?
         var pieces = 0
         var timings: LlamaClient.StreamChunk.Timings?
+        // Scores come straight from ESPN (no Mac needed). Retry skips this and asks the model.
+        if reuseSources == nil, !forceSmart, RemoteConfig.current.espn != false,
+           let question = history.last(where: { $0.role == .user })?.content,
+           let ask = Sports.ask(in: question) {
+            activity = "Checking ESPN…"
+            if let scores = await Sports.answer(ask), !Task.isCancelled {
+                setModel("ESPN", replyID: replyID, in: conversationID)
+                setSearch(note: nil, sources: [scores.source], replyID: replyID, in: conversationID)
+                append(scores.text, to: replyID, in: conversationID)
+                finish(replyID: replyID, in: conversationID)
+                return
+            }
+        }
         do {
             // The phone may have left (or joined) home Wi-Fi since the last check: confirm the route
             // first, so the request doesn't hang on an address that can't answer.
@@ -299,44 +320,55 @@ final class ChatStore {
             default:
                 break
             }
-            var searchContext: String?
-            var sources = reuseSources?.results
-            var summary = reuseSources?.summary
-            if sources == nil, WebSearch.autoEnabled, let query = SearchDecision.searchQuestion(from: history) {
+            // With the brain installed on the Mac, it does the searching, model choice and prompt;
+            // otherwise the app does it all here.
+            let request: URLRequest
+            if allowBrain, brainOnline, RemoteConfig.current.brain != false {
+                usedBrain = true
                 activity = "Thinking…"
-                if await SearchDecision.needsSearch(query, away: usingAway) {
-                    activity = "Searching the web…"
-                    do {
-                        let outcome = try await WebSearch.search(question: query, away: usingAway)
-                        sources = outcome.results
-                        summary = outcome.summary
-                        if sources?.isEmpty == true {
-                            setSearch(note: "No web results found.", sources: nil, replyID: replyID, in: conversationID)
-                        }
-                    } catch {
-                        setSearch(note: error.localizedDescription, sources: nil, replyID: replyID, in: conversationID)
-                    }
-                }
-                try Task.checkCancellation()
-            }
-            if let sources, !sources.isEmpty {
-                searchContext = WebSearch.context(for: sources, summary: summary)
-                setSearch(note: nil, sources: sources, replyID: replyID, in: conversationID)
-                setSummary(summary, replyID: replyID, in: conversationID)
-                activity = "Reading results…"
+                request = try LlamaClient.brainRequest(
+                    history: history, away: usingAway, forceSmart: forceSmart, reuse: reuseSources
+                )
             } else {
-                activity = nil
+                var searchContext: String?
+                var sources = reuseSources?.results
+                var summary = reuseSources?.summary
+                if sources == nil, WebSearch.autoEnabled, let query = SearchDecision.searchQuestion(from: history) {
+                    activity = "Thinking…"
+                    if await SearchDecision.needsSearch(query, away: usingAway) {
+                        activity = "Searching the web…"
+                        do {
+                            let outcome = try await WebSearch.search(question: query, away: usingAway)
+                            sources = outcome.results
+                            summary = outcome.summary
+                            if sources?.isEmpty == true {
+                                setSearch(note: "No web results found.", sources: nil, replyID: replyID, in: conversationID)
+                            }
+                        } catch {
+                            setSearch(note: error.localizedDescription, sources: nil, replyID: replyID, in: conversationID)
+                        }
+                    }
+                    try Task.checkCancellation()
+                }
+                if let sources, !sources.isEmpty {
+                    searchContext = WebSearch.context(for: sources, summary: summary)
+                    setSearch(note: nil, sources: sources, replyID: replyID, in: conversationID)
+                    setSummary(summary, replyID: replyID, in: conversationID)
+                    activity = "Reading results…"
+                } else {
+                    activity = nil
+                }
+                // Fast 4B for short, simple messages; smart 9B for the rest (and whenever the 4B is down).
+                let pageText = sources?.contains { $0.content?.isEmpty == false } ?? false
+                var tier = forceSmart
+                    ? ModelTier.smart
+                    : ModelRouter.tier(for: history, searched: searchContext != nil, pageText: pageText)
+                if tier == .fast && !fastOnline { tier = .smart }
+                setModel(Self.label(for: tier == .fast ? fastModelID : modelID), replyID: replyID, in: conversationID)
+                request = try LlamaClient.chatRequest(
+                    history: history, away: usingAway, tier: tier, searchContext: searchContext
+                )
             }
-            // Fast 4B for short, simple messages; smart 9B for the rest (and whenever the 4B is down).
-            let pageText = sources?.contains { $0.content?.isEmpty == false } ?? false
-            var tier = forceSmart
-                ? ModelTier.smart
-                : ModelRouter.tier(for: history, searched: searchContext != nil, pageText: pageText)
-            if tier == .fast && !fastOnline { tier = .smart }
-            setModel(Self.label(for: tier == .fast ? fastModelID : modelID), replyID: replyID, in: conversationID)
-            let request = try LlamaClient.chatRequest(
-                history: history, away: usingAway, tier: tier, searchContext: searchContext
-            )
             let (bytes, response) = try await URLSession.shared.bytes(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode != 200 {
                 var body = ""
@@ -349,6 +381,10 @@ final class ChatStore {
             for try await line in bytes.lines {
                 try Task.checkCancellation()
                 guard let chunk = LlamaClient.parse(line: line) else { continue }
+                if let meta = chunk.qwen {
+                    applyBrain(meta, replyID: replyID, in: conversationID)
+                    if let error = meta.error { throw LlamaError.http(500, error) }
+                }
                 if let piece = chunk.text, !piece.isEmpty {
                     if firstToken == nil { firstToken = Date() }
                     pieces += 1
@@ -362,9 +398,32 @@ final class ChatStore {
                 replyID: replyID, in: conversationID
             )
         } catch {
+            // The brain didn't answer (not installed yet, restarting, updating): do it here instead.
+            let cancelled = error is CancellationError || (error as? URLError)?.code == .cancelled
+            if usedBrain, firstToken == nil, !cancelled, !Task.isCancelled {
+                brainOnline = false
+                setSearch(note: nil, sources: nil, replyID: replyID, in: conversationID)
+                await stream(
+                    history: history, conversationID: conversationID, replyID: replyID,
+                    reuseSources: reuseSources, forceSmart: forceSmart, allowBrain: false
+                )
+                return
+            }
             handle(error, replyID: replyID, in: conversationID)
         }
         finish(replyID: replyID, in: conversationID)
+    }
+
+    /// What the brain reports before the reply: progress, the model it picked, the sources it used.
+    private func applyBrain(_ meta: LlamaClient.BrainMeta, replyID: UUID, in conversationID: UUID) {
+        if let text = meta.activity { activity = text }
+        if let model = meta.model {
+            activity = nil
+            setModel(model, replyID: replyID, in: conversationID)
+            setSearch(note: meta.note, sources: meta.sources?.isEmpty == false ? meta.sources : nil,
+                      replyID: replyID, in: conversationID)
+            setSummary(meta.summary, replyID: replyID, in: conversationID)
+        }
     }
 
     /// Sorts out how a reply ended early: the Stop button, the app going to the background, or a real error.

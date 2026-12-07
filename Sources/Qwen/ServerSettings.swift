@@ -50,6 +50,17 @@ enum ServerSettings {
         return parts.url
     }
 
+    static let brainPort = 8083
+
+    /// A URL on the brain (mac/brain.js): same host as the server, port 8083.
+    static func brainEndpoint(_ path: String, away: Bool) -> URL? {
+        guard let server = endpoint(path, away: away),
+              var parts = URLComponents(url: server, resolvingAgainstBaseURL: false)
+        else { return nil }
+        parts.port = brainPort
+        return parts.url
+    }
+
     /// Builds a URL on the server. Accepts "192.168.1.172:8080", "http://host:8080/" or ".../v1".
     /// The fast model is on the same host, port 8082.
     static func endpoint(_ path: String, away: Bool, tier: ModelTier = .smart) -> URL? {

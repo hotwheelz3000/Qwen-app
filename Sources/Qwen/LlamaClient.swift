@@ -84,6 +84,62 @@ enum LlamaClient {
         }
     }
 
+    /// The brain on the Mac answers /health (it isn't there until the Mac installer has run).
+    static func brainOnline(away: Bool) async -> Bool {
+        guard let url = ServerSettings.brainEndpoint("/health", away: away) else { return false }
+        var request = URLRequest(url: url, timeoutInterval: away ? 5 : 3)
+        authorize(&request)
+        guard let (_, response) = try? await URLSession.shared.data(for: request) else { return false }
+        return (response as? HTTPURLResponse)?.statusCode == 200
+    }
+
+    /// A chat request to the brain: the history plus the search keys, which stay on the phone and
+    /// travel only with each request.
+    static func brainRequest(
+        history: [ChatMessage], away: Bool, forceSmart: Bool, reuse: SearchOutcome?
+    ) throws -> URLRequest {
+        struct Reuse: Encodable {
+            let sources: [SearchResult]
+            let summary: String?
+        }
+        struct Options: Encodable {
+            let searchAuto: Bool
+            let forceSmart: Bool
+            let systemPrompt: String
+            let reuse: Reuse?
+        }
+        struct Body: Encodable {
+            let messages: [RequestBody.Message]
+            let qwen: Options
+            var stream = true
+        }
+        guard let url = ServerSettings.brainEndpoint("/v1/chat/completions", away: away) else {
+            throw LlamaError.noServer
+        }
+        var request = URLRequest(url: url, timeoutInterval: 600)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        authorize(&request)
+        for provider in SearchProvider.allCases {
+            let key = WebSearch.key(for: provider)
+            if !key.isEmpty {
+                let name = provider == .you ? "You" : provider.label
+                request.setValue(key, forHTTPHeaderField: "X-\(name)-Key")
+            }
+        }
+        request.setValue(WebSearch.provider.rawValue, forHTTPHeaderField: "X-Search-Provider")
+        let body = Body(
+            messages: history.map { .init(role: $0.role.rawValue, content: $0.content) },
+            qwen: Options(
+                searchAuto: WebSearch.autoEnabled, forceSmart: forceSmart,
+                systemPrompt: ServerSettings.systemPrompt,
+                reuse: reuse.map { Reuse(sources: $0.results, summary: $0.summary) }
+            )
+        )
+        request.httpBody = try JSONEncoder().encode(body)
+        return request
+    }
+
     /// /v1/models needs the key, so it also tells a wrong key apart from a dead server.
     static func status(away: Bool, tier: ModelTier = .smart) async -> ServerStatus {
         guard let url = ServerSettings.endpoint("/v1/models", away: away, tier: tier) else { return .offline }
@@ -139,6 +195,7 @@ enum LlamaClient {
             "Answer directly: lead with the answer, keep it short, no preamble, no closing notes or caveats unless they matter. Add detail only when asked.",
             "This app searches the web for you when a question needs it. Never say you can't browse or access the internet. If you don't know something, say so in one sentence.",
         ]
+        system += RemoteConfig.current.systemLines ?? []
         if !ServerSettings.systemPrompt.isEmpty { system.append(ServerSettings.systemPrompt) }
         var messages: [RequestBody.Message] = [.init(role: "system", content: system.joined(separator: "\n\n"))]
         messages += history.map { .init(role: $0.role.rawValue, content: $0.content) }
@@ -241,6 +298,16 @@ enum LlamaClient {
         var stream = true
     }
 
+    /// Progress and choices the brain reports in its stream before the model's reply.
+    struct BrainMeta: Decodable, Sendable {
+        let activity: String?
+        let model: String?
+        let sources: [SearchResult]?
+        let summary: String?
+        let note: String?
+        let error: String?
+    }
+
     struct StreamChunk: Decodable {
         struct Choice: Decodable {
             struct Delta: Decodable {
@@ -267,6 +334,8 @@ enum LlamaClient {
 
         let choices: [Choice]?
         let timings: Timings?
+        /// Extra lines from the brain on the Mac.
+        let qwen: BrainMeta?
 
         var text: String? { choices?.first?.delta?.content }
     }

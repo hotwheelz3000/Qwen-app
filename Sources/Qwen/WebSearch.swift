@@ -397,7 +397,7 @@ enum WebSearch {
 
     /// Page text without links, images, menus and other short scraps, starting near the
     /// ingredients or steps when the page has them, cut to about 3,000 characters.
-    static func cleanPage(_ text: String) -> String {
+    static func cleanPage(_ text: String, limit: Int = 3000) -> String {
         var page = text
         for (pattern, replacement) in [
             (#"!\[[^\]]*\]\([^)]*\)"#, ""),          // images
@@ -423,7 +423,7 @@ enum WebSearch {
             let back = joined.index(start.lowerBound, offsetBy: -200, limitedBy: joined.startIndex) ?? joined.startIndex
             joined = String(joined[back...])
         }
-        return String(joined.prefix(3000))
+        return String(joined.prefix(max(limit, 500)))
     }
 
     /// The block put in front of the user's question when a search ran.
@@ -440,14 +440,16 @@ enum WebSearch {
         lines.append("")
         // Fewer, shorter results read faster. When pages were fetched, only the best one is sent
         // in full (cleaned of links, images and menus); the rest stay as short snippets.
-        let pageIndex = results.prefix(4).firstIndex { ($0.content?.count ?? 0) > 400 }
-        for (index, result) in results.prefix(4).enumerated() {
+        let config = RemoteConfig.current
+        let count = min(max(config.maxResults ?? 4, 1), 8)
+        let pageIndex = results.prefix(count).firstIndex { ($0.content?.count ?? 0) > 400 }
+        for (index, result) in results.prefix(count).enumerated() {
             let date = result.date.map { " (published \($0))" } ?? ""
             lines.append("[\(index + 1)] \(result.title)\(date)")
             if index == pageIndex, let content = result.content {
-                lines.append(cleanPage(content))
+                lines.append(cleanPage(content, limit: config.pageChars ?? 3000))
             } else {
-                lines.append(String(result.snippet.prefix(400)))
+                lines.append(String(result.snippet.prefix(config.snippetChars ?? 400)))
             }
             lines.append("")
         }
@@ -455,6 +457,7 @@ enum WebSearch {
         lines.append("Answer the question below from these results, in one to three sentences.")
         lines.append("If it asks for scores or results: list every game you find, one per line (winner first with the score), not just one.")
         lines.append("If it asks for a recipe, steps or instructions: pick the single best result that has the full page text and give its complete recipe or steps (ingredients with amounts, then numbered steps). Don't summarize or compare several options.")
+        lines += RemoteConfig.current.answerRules ?? []
         lines.append("No citation markers and no notes about sources. If they don't answer it, say so in one sentence.")
         return lines.joined(separator: "\n")
     }

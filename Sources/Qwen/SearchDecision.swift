@@ -45,7 +45,7 @@ enum SearchDecision {
 
     static func wantsPage(_ text: String) -> Bool {
         let lower = text.lowercased()
-        return pageWords.contains { lower.contains($0) }
+        return (pageWords + RemoteConfig.lowercased(RemoteConfig.current.pageWords)).contains { lower.contains($0) }
     }
 
     /// Phrases that ask for a search outright.
@@ -98,7 +98,11 @@ enum SearchDecision {
     /// true / false when the words settle it; nil when it's unclear.
     static func fromKeywords(_ text: String) -> Bool? {
         let lower = text.lowercased()
-        if site(in: text) != nil || searchPhrases.contains(where: { lower.contains($0) }) { return true }
+        let config = RemoteConfig.current
+        if RemoteConfig.lowercased(config.noSearchWords).contains(where: { lower.contains($0) }) { return false }
+        if site(in: text) != nil || (searchPhrases + RemoteConfig.lowercased(config.searchWords)).contains(where: { lower.contains($0) }) {
+            return true
+        }
         let words = Set(lower.split { !$0.isLetter && !$0.isNumber }.map(String.init))
         if !words.isDisjoint(with: freshWords) { return true }
         if freshPhrases.contains(where: { lower.contains($0) }) { return true }
