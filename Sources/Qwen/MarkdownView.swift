@@ -4,11 +4,17 @@ import SwiftUI
 import UIKit
 #endif
 
+/// A list item; `nested` items (indented two or more spaces) sit under the one before them.
+struct Bullet: Hashable {
+    var text: String
+    var nested: Bool
+}
+
 /// The block kinds a model reply is split into for display.
 enum MarkdownBlock: Hashable {
     case paragraph(String)
     case heading(Int, String)
-    case bullets([String])
+    case bullets([Bullet])
     case numbered([String])
     case quote(String)
     case code(language: String, body: String)
@@ -17,7 +23,7 @@ enum MarkdownBlock: Hashable {
     static func parse(_ text: String) -> [MarkdownBlock] {
         var blocks: [MarkdownBlock] = []
         var paragraph: [String] = []
-        var bullets: [String] = []
+        var bullets: [Bullet] = []
         var numbered: [String] = []
         var quote: [String] = []
         var code: [String]?
@@ -59,7 +65,8 @@ enum MarkdownBlock: Hashable {
                 blocks.append(.heading(level, String(line.dropFirst(level)).trimmingCharacters(in: .whitespaces)))
             } else if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("• ") {
                 if bullets.isEmpty { flush() }
-                bullets.append(String(line.dropFirst(2)))
+                let indent = rawLine.prefix { $0 == " " || $0 == "\t" }.count
+                bullets.append(Bullet(text: String(line.dropFirst(2)), nested: indent >= 2 && !bullets.isEmpty))
             } else if let item = numberedItem(line) {
                 if numbered.isEmpty { flush() }
                 numbered.append(item)
@@ -69,7 +76,7 @@ enum MarkdownBlock: Hashable {
             } else if !bullets.isEmpty || !numbered.isEmpty {
                 // A wrapped line continues the last list item.
                 if !bullets.isEmpty {
-                    bullets[bullets.count - 1] += " " + line
+                    bullets[bullets.count - 1].text += " " + line
                 } else {
                     numbered[numbered.count - 1] += " " + line
                 }
@@ -128,9 +135,14 @@ struct MarkdownView: View {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text("•").foregroundStyle(Theme.textFaint)
-                        Text(Self.inline(item)).lineSpacing(3)
+                        Text(item.nested ? "◦" : "•").foregroundStyle(Theme.textFaint)
+                        Text(Self.inline(item.text))
+                            .lineSpacing(3)
+                            .foregroundStyle(item.nested ? Theme.textMuted : Theme.text)
                     }
+                    .font(item.nested ? .subheadline : nil)
+                    .padding(.leading, item.nested ? 20 : 0)
+                    .padding(.top, item.nested ? -3 : 0)
                 }
             }
         case let .numbered(items):
