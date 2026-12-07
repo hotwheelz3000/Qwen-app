@@ -19,6 +19,8 @@ final class ChatStore {
     var usingAway = false
     /// Text handed in by a qwen:// link, for the composer to pick up.
     var pendingDraft: String?
+    /// What the reply being made is doing ("Searching the web…"), shown with the thinking dots.
+    var activity: String?
 
     private var streamTask: Task<Void, Never>?
     private let fileURL = URL.documentsDirectory.appending(path: "conversations.json")
@@ -163,7 +165,26 @@ final class ChatStore {
             default:
                 break
             }
-            let request = try LlamaClient.chatRequest(history: history, away: usingAway)
+            var searchContext: String?
+            if WebSearch.isEnabled, let query = history.last(where: { $0.role == .user })?.content {
+                activity = "Searching the web…"
+                do {
+                    let results = try await WebSearch.search(query)
+                    try Task.checkCancellation()
+                    if results.isEmpty {
+                        setSearch(note: "No web results found.", sources: nil, replyID: replyID, in: conversationID)
+                    } else {
+                        searchContext = WebSearch.context(for: results)
+                        setSearch(note: nil, sources: results, replyID: replyID, in: conversationID)
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    setSearch(note: error.localizedDescription, sources: nil, replyID: replyID, in: conversationID)
+                }
+                activity = "Reading results…"
+            }
+            let request = try LlamaClient.chatRequest(history: history, away: usingAway, searchContext: searchContext)
             let (bytes, response) = try await URLSession.shared.bytes(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode != 200 {
                 var body = ""
@@ -234,6 +255,14 @@ final class ChatStore {
         return ReplyStats(tokens: pieces, tokensPerSecond: Double(pieces) / writing, seconds: total)
     }
 
+    private func setSearch(note: String?, sources: [SearchResult]?, replyID: UUID, in conversationID: UUID) {
+        guard let index = index(of: conversationID),
+              let messageIndex = conversations[index].messages.firstIndex(where: { $0.id == replyID })
+        else { return }
+        conversations[index].messages[messageIndex].sources = sources
+        conversations[index].messages[messageIndex].searchNote = note
+    }
+
     private func setStats(_ stats: ReplyStats?, replyID: UUID, in conversationID: UUID) {
         guard let stats, let index = index(of: conversationID),
               let messageIndex = conversations[index].messages.firstIndex(where: { $0.id == replyID })
@@ -268,6 +297,7 @@ final class ChatStore {
         }
         streamingID = nil
         streamTask = nil
+        activity = nil
         save()
     }
 

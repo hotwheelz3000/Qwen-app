@@ -111,15 +111,16 @@ enum LlamaClient {
     }
 
     /// A streaming chat request with the system prompt (if any) in front of the history.
-    static func chatRequest(history: [ChatMessage], away: Bool) throws -> URLRequest {
+    static func chatRequest(history: [ChatMessage], away: Bool, searchContext: String? = nil) throws -> URLRequest {
         guard let url = ServerSettings.endpoint("/v1/chat/completions", away: away) else {
             throw LlamaError.noServer
         }
-        var messages: [RequestBody.Message] = []
-        let system = ServerSettings.systemPrompt
-        if !system.isEmpty {
-            messages.append(.init(role: "system", content: system))
-        }
+        // Today's date always goes first, so the model doesn't assume it's still its training year.
+        let today = Date().formatted(date: .complete, time: .omitted)
+        var system = ["Today's date is \(today)."]
+        if !ServerSettings.systemPrompt.isEmpty { system.append(ServerSettings.systemPrompt) }
+        if let searchContext { system.append(searchContext) }
+        var messages: [RequestBody.Message] = [.init(role: "system", content: system.joined(separator: "\n\n"))]
         messages += history.map { .init(role: $0.role.rawValue, content: $0.content) }
 
         var request = URLRequest(url: url, timeoutInterval: 600)

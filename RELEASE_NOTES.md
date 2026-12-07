@@ -1,1 +1,1 @@
-Fix: sending a message now checks the connection first and switches between home Wi-Fi and Tailscale, instead of waiting forever on an address that can't answer. If the server is stopped, the chat says so right away.
+Web search: tap the globe in the message box and Qwen answers from the latest web results (Tavily or You.com, set your free key in Settings), with sources listed under the reply. Qwen now always knows today's date.

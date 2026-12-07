@@ -141,6 +141,7 @@ struct MessageRow: View {
     let isLast: Bool
     let onRetry: () -> Void
 
+    @Environment(ChatStore.self) private var store
     @State private var copied = false
 
     var body: some View {
@@ -157,8 +158,15 @@ struct MessageRow: View {
         } else {
             VStack(alignment: .leading, spacing: 10) {
                 if message.content.isEmpty && isStreaming {
-                    ThinkingDots()
-                        .padding(.vertical, 6)
+                    HStack(spacing: 10) {
+                        ThinkingDots()
+                        if let activity = store.activity {
+                            Text(activity)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 6)
                 } else if message.isError {
                     Label(message.content, systemImage: "exclamationmark.triangle")
                         .font(.callout)
@@ -168,6 +176,14 @@ struct MessageRow: View {
                         .textSelection(.enabled)
                 }
 
+                if let note = message.searchNote {
+                    Label(note, systemImage: "globe")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if let sources = message.sources, !sources.isEmpty, !message.content.isEmpty {
+                    SourcesList(sources: sources)
+                }
                 if !isStreaming {
                     actions
                 }
@@ -213,6 +229,45 @@ struct MessageRow: View {
     }
 }
 
+/// Numbered links to the web results a reply used.
+struct SourcesList: View {
+    let sources: [SearchResult]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Sources")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            ForEach(Array(sources.enumerated()), id: \.offset) { index, source in
+                if let url = URL(string: source.url) {
+                    Link(destination: url) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("\(index + 1)")
+                                .font(.caption2.weight(.bold))
+                                .monospacedDigit()
+                                .frame(minWidth: 16)
+                                .padding(.vertical, 1)
+                                .background(Theme.surface, in: Capsule())
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(source.title)
+                                    .font(.caption)
+                                    .lineLimit(1)
+                                Text(source.host)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.border, lineWidth: 1))
+    }
+}
+
 /// Three dots that pulse while the model reads the prompt.
 struct ThinkingDots: View {
     @State private var animating = false
@@ -238,6 +293,7 @@ struct ThinkingDots: View {
 
 /// The rounded input box with the send / stop button inside it.
 struct Composer: View {
+    @AppStorage(WebSearch.enabledKey) private var searchEnabled = false
     @Binding var draft: String
     let isStreaming: Bool
     let isBusy: Bool
@@ -250,12 +306,27 @@ struct Composer: View {
     }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 6) {
-            TextField("Message Qwen", text: $draft, axis: .vertical)
+        HStack(alignment: .bottom, spacing: 2) {
+            Button {
+                searchEnabled.toggle()
+            } label: {
+                Image(systemName: "globe")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(searchEnabled ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(searchEnabled ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.clear)))
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 6)
+            .padding(.bottom, 6)
+            .accessibilityLabel(searchEnabled ? "Web search on" : "Web search off")
+            .sensoryFeedback(.selection, trigger: searchEnabled)
+
+            TextField(searchEnabled ? "Search the web…" : "Message Qwen", text: $draft, axis: .vertical)
                 .lineLimit(1...8)
                 .textFieldStyle(.plain)
                 .focused(focused)
-                .padding(.leading, 16)
+                .padding(.leading, 6)
                 .padding(.vertical, 13)
 
             Button {

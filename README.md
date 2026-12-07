@@ -7,6 +7,7 @@ An iPhone chat app for the local model running on my iMac with [llama-mc](https:
 - Opens on a greeting with the message box ready; the chat starts on the first send. The pencil button starts a new chat, the menu button lists past chats (tap to open, swipe to delete).
 - Chats with the server's OpenAI-style API (`/v1/chat/completions`) and streams replies as they're written. The send button turns into Stop while a reply comes in.
 - Replies show formatted: headings, lists, quotes and code blocks (with a Copy button). Under each reply: copy, and retry on the last one.
+- Web search: the globe in the message box searches the web first (Tavily or You.com, picked in Settings with your own free key) and gives Qwen the top 5 results; the reply cites them as [1], [2] and lists the sources under it. Today's date is always sent, so the model doesn't assume its training year.
 - Saves chats on the phone (Documents/conversations.json). The chat list has search (titles and messages); long-press a chat to rename or delete it.
 - Under each reply: speed (tokens per second, tokens, total time), from the server's timings.
 - Away from home: set the Mac's Tailscale address in Settings. The app tries the home address first and switches to Tailscale when it doesn't answer ("Connected · Tailscale").
@@ -31,7 +32,7 @@ The app uses plain `http` on the home network, allowed by `NSAllowsLocalNetworki
 
 ## Files
 
-- `Sources/Qwen/`: `QwenApp.swift` (entry, colors), `ContentView.swift` (top bar), `ChatView.swift` (messages, greeting, composer), `MarkdownView.swift` (reply formatting), `HistoryView.swift` (chat list), `SettingsView.swift`, `Theme.swift` (palette, accent colors), `ChatStore.swift` (chats, streaming, saving), `LlamaClient.swift` (API calls), `ServerSettings.swift`, `Models.swift`.
+- `Sources/Qwen/`: `QwenApp.swift` (entry, colors), `ContentView.swift` (top bar), `ChatView.swift` (messages, greeting, composer), `MarkdownView.swift` (reply formatting), `HistoryView.swift` (chat list), `SettingsView.swift`, `Theme.swift` (palette, accent colors), `ChatStore.swift` (chats, streaming, saving), `LlamaClient.swift` (API calls), `ServerSettings.swift`, `WebSearch.swift` (Tavily / You.com), `Models.swift`.
 - `mac/`: `install.sh`, `uninstall.sh`, `start-server.sh`, `control.js` (the Mac side).
 - `Qwen-Info.plist`: shown name, version, network settings.
 - `Resources/AppIcon.png`: the app icon (1024x1024), set as `iconPath` in `xtool.yml`.
