@@ -10,6 +10,18 @@ struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     var role: Role
     var content: String
     var isError = false
+    /// Speed of a finished reply, shown under it.
+    var stats: ReplyStats?
+}
+
+struct ReplyStats: Codable, Hashable, Sendable {
+    var tokens: Int
+    var tokensPerSecond: Double
+    var seconds: Double
+
+    var label: String {
+        String(format: "%.1f tok/s · %d tokens · %.1fs", tokensPerSecond, tokens, seconds)
+    }
 }
 
 /// A saved chat. Kept on the phone in Documents/conversations.json.

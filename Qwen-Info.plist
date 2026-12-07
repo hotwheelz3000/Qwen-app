@@ -8,12 +8,35 @@
     <string>1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
-    <!-- The iMac's llama server is plain http on the home network (an IP address). -->
+    <!-- The iMac's llama server is plain http: on the home network (an IP address), or
+         over Tailscale (a 100.x address, or a MagicDNS name under ts.net). -->
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsLocalNetworking</key>
         <true/>
+        <key>NSExceptionDomains</key>
+        <dict>
+            <key>ts.net</key>
+            <dict>
+                <key>NSIncludesSubdomains</key>
+                <true/>
+                <key>NSExceptionAllowsInsecureHTTPLoads</key>
+                <true/>
+            </dict>
+        </dict>
     </dict>
+    <!-- qwen://new?text=... opens a new chat with that text (used by the Share to Qwen shortcut). -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.hotwheelz3000.Qwen</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>qwen</string>
+            </array>
+        </dict>
+    </array>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Qwen connects to the AI model running on your Mac over your home Wi-Fi.</string>
 </dict>

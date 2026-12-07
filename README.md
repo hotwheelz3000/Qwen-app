@@ -7,7 +7,10 @@ An iPhone chat app for the local model running on my iMac with [llama-mc](https:
 - Opens on a greeting with the message box ready; the chat starts on the first send. The pencil button starts a new chat, the menu button lists past chats (tap to open, swipe to delete).
 - Chats with the server's OpenAI-style API (`/v1/chat/completions`) and streams replies as they're written. The send button turns into Stop while a reply comes in.
 - Replies show formatted: headings, lists, quotes and code blocks (with a Copy button). Under each reply: copy, and retry on the last one.
-- Saves chats on the phone (Documents/conversations.json).
+- Saves chats on the phone (Documents/conversations.json). The chat list has search (titles and messages); long-press a chat to rename or delete it.
+- Under each reply: speed (tokens per second, tokens, total time), from the server's timings.
+- Away from home: set the Mac's Tailscale address in Settings. The app tries the home address first and switches to Tailscale when it doesn't answer ("Connected · Tailscale").
+- `qwen://new?text=...` opens a new chat with that text in the message box (for the Share to Qwen shortcut).
 - Server status under the title: green connected, yellow loading or starting, gray stopped, orange wrong key, red can't reach the Mac. It checks `/v1/models` every 15 seconds. Tap the title for Settings.
 - Settings: the server address (default `http://192.168.1.172:8080`), the key (from `~/models/key.txt` on the Mac), Appearance (Auto / Light / Dark, six accent colors or a custom one), and an optional system prompt sent with every chat.
 

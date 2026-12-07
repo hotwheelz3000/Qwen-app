@@ -15,6 +15,10 @@ final class ChatStore {
     /// A Start / Stop / Restart is in progress.
     var controlBusy = false
     var controlError: String?
+    /// True when the home address didn't answer and the Tailscale (away) address did.
+    var usingAway = false
+    /// Text handed in by a qwen:// link, for the composer to pick up.
+    var pendingDraft: String?
 
     private var streamTask: Task<Void, Never>?
     private let fileURL = URL.documentsDirectory.appending(path: "conversations.json")
@@ -31,6 +35,22 @@ final class ChatStore {
         conversations.first { $0.id == id }
     }
 
+    func rename(_ id: UUID, to title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let index = index(of: id) else { return }
+        conversations[index].title = trimmed
+        save()
+    }
+
+    /// qwen://new?text=... opens a new chat with the text in the message box.
+    func handle(_ url: URL) {
+        guard url.scheme == "qwen" else { return }
+        let text = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+            .queryItems?.first { $0.name == "text" }?.value ?? ""
+        currentID = nil
+        pendingDraft = text
+    }
+
     func delete(_ id: UUID) {
         if streamingID == id { stop() }
         if currentID == id { currentID = nil }
@@ -38,10 +58,17 @@ final class ChatStore {
         save()
     }
 
+    /// Home address first; if it doesn't answer and an away address is set, Tailscale.
     func refreshStatus() async {
-        async let server = LlamaClient.status()
-        async let helper = LlamaClient.controlState()
-        let (serverStatus, helperState) = await (server, helper)
+        var away = false
+        var serverStatus = await LlamaClient.status(away: false)
+        var helperState = await LlamaClient.controlState(away: false)
+        if serverStatus == .offline, helperState == nil, ServerSettings.hasAwayURL {
+            serverStatus = await LlamaClient.status(away: true)
+            helperState = await LlamaClient.controlState(away: true)
+            away = serverStatus != .offline || helperState != nil
+        }
+        usingAway = away
         control = helperState
         if let helperState, serverStatus == .offline {
             status = helperState.running ? .starting : .stopped
@@ -57,7 +84,7 @@ final class ChatStore {
         controlError = nil
         defer { controlBusy = false }
         do {
-            try await LlamaClient.control(action)
+            try await LlamaClient.control(action, away: usingAway)
             if action != .stop { status = .starting }
             for _ in 0..<45 {
                 await refreshStatus()
@@ -120,8 +147,12 @@ final class ChatStore {
     }
 
     private func stream(history: [ChatMessage], conversationID: UUID, replyID: UUID) async {
+        let started = Date()
+        var firstToken: Date?
+        var pieces = 0
+        var timings: LlamaClient.StreamChunk.Timings?
         do {
-            let request = try LlamaClient.chatRequest(history: history)
+            let request = try LlamaClient.chatRequest(history: history, away: usingAway)
             let (bytes, response) = try await URLSession.shared.bytes(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode != 200 {
                 var body = ""
@@ -133,25 +164,53 @@ final class ChatStore {
             }
             for try await line in bytes.lines {
                 try Task.checkCancellation()
-                if let piece = LlamaClient.piece(fromLine: line), !piece.isEmpty {
+                guard let chunk = LlamaClient.parse(line: line) else { continue }
+                if let piece = chunk.text, !piece.isEmpty {
+                    if firstToken == nil { firstToken = Date() }
+                    pieces += 1
                     append(piece, to: replyID, in: conversationID)
                 }
+                if let chunkTimings = chunk.timings { timings = chunkTimings }
             }
             status = .online
+            setStats(
+                Self.stats(timings: timings, started: started, firstToken: firstToken, pieces: pieces),
+                replyID: replyID, in: conversationID
+            )
         } catch is CancellationError {
             // Stopped by the user; keep what arrived.
         } catch let error as URLError where error.code == .cancelled {
             // Same: the stop button cancels the request.
         } catch let error as URLError {
-            markError(
-                "Can't reach your Mac (\(error.localizedDescription)). Is the server running, and are you on home Wi-Fi?",
-                replyID: replyID, in: conversationID
-            )
+            let hint = ServerSettings.hasAwayURL
+                ? "Is the server running, and is Tailscale on?"
+                : "Is the server running, and are you on home Wi-Fi?"
+            markError("Can't reach your Mac (\(error.localizedDescription)). \(hint)", replyID: replyID, in: conversationID)
             status = .offline
         } catch {
             markError(error.localizedDescription, replyID: replyID, in: conversationID)
         }
         finish(replyID: replyID, in: conversationID)
+    }
+
+    /// The server's own numbers when it sends them; otherwise measured here (one piece ≈ one token).
+    private static func stats(
+        timings: LlamaClient.StreamChunk.Timings?, started: Date, firstToken: Date?, pieces: Int
+    ) -> ReplyStats? {
+        let total = Date().timeIntervalSince(started)
+        if let timings, let speed = timings.predictedPerSecond, let tokens = timings.predictedN {
+            return ReplyStats(tokens: tokens, tokensPerSecond: speed, seconds: total)
+        }
+        guard pieces > 0, let firstToken else { return nil }
+        let writing = max(Date().timeIntervalSince(firstToken), 0.001)
+        return ReplyStats(tokens: pieces, tokensPerSecond: Double(pieces) / writing, seconds: total)
+    }
+
+    private func setStats(_ stats: ReplyStats?, replyID: UUID, in conversationID: UUID) {
+        guard let stats, let index = index(of: conversationID),
+              let messageIndex = conversations[index].messages.firstIndex(where: { $0.id == replyID })
+        else { return }
+        conversations[index].messages[messageIndex].stats = stats
     }
 
     private func append(_ piece: String, to replyID: UUID, in conversationID: UUID) {

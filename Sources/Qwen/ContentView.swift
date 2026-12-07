@@ -31,7 +31,7 @@ struct ContentView: View {
                                     .lineLimit(1)
                                 HStack(spacing: 4) {
                                     StatusDot(status: store.status, size: 6)
-                                    Text(store.status.label)
+                                    Text(statusLine)
                                         .font(.caption2)
                                         .foregroundStyle(.secondary)
                                 }
@@ -69,11 +69,16 @@ struct ContentView: View {
                 try? await Task.sleep(for: .seconds(15))
             }
         }
+        .onOpenURL { store.handle($0) }
         .onChange(of: scenePhase) {
             if scenePhase == .active {
                 Task { await store.refreshStatus() }
             }
         }
+    }
+
+    private var statusLine: String {
+        store.usingAway && store.status == .online ? "Connected · Tailscale" : store.status.label
     }
 
     private var title: String {

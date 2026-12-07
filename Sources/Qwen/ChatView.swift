@@ -67,6 +67,16 @@ struct ChatView: View {
             )
         }
         .sensoryFeedback(.impact(weight: .light), trigger: sendCount)
+        .onAppear(perform: takePendingDraft)
+        .onChange(of: store.pendingDraft) { takePendingDraft() }
+    }
+
+    /// Text from a qwen:// link (Share to Qwen) goes into the message box.
+    private func takePendingDraft() {
+        guard let text = store.pendingDraft else { return }
+        store.pendingDraft = nil
+        draft = text.isEmpty ? draft : text + "\n\n"
+        inputFocused = true
     }
 
     private func send() {
@@ -189,6 +199,12 @@ struct MessageRow: View {
                     Image(systemName: "arrow.clockwise")
                 }
                 .accessibilityLabel("Retry")
+            }
+            if let stats = message.stats {
+                Text(stats.label)
+                    .font(.caption2)
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
             }
         }
         .font(.footnote)

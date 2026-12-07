@@ -60,8 +60,8 @@ enum ControlAction: String, Sendable {
 /// Talks to llama-server's OpenAI-style API, and to the control helper (mac/control.js).
 enum LlamaClient {
     /// nil when the helper isn't installed or can't be reached.
-    static func controlState() async -> ControlState? {
-        guard let url = ServerSettings.controlEndpoint("/status") else { return nil }
+    static func controlState(away: Bool) async -> ControlState? {
+        guard let url = ServerSettings.controlEndpoint("/status", away: away) else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 4)
         authorize(&request)
         guard let (data, response) = try? await URLSession.shared.data(for: request),
@@ -70,8 +70,10 @@ enum LlamaClient {
         return try? JSONDecoder().decode(ControlState.self, from: data)
     }
 
-    static func control(_ action: ControlAction) async throws {
-        guard let url = ServerSettings.controlEndpoint("/" + action.rawValue) else { throw LlamaError.noServer }
+    static func control(_ action: ControlAction, away: Bool) async throws {
+        guard let url = ServerSettings.controlEndpoint("/" + action.rawValue, away: away) else {
+            throw LlamaError.noServer
+        }
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = "POST"
         authorize(&request)
@@ -83,9 +85,9 @@ enum LlamaClient {
     }
 
     /// /v1/models needs the key, so it also tells a wrong key apart from a dead server.
-    static func status() async -> ServerStatus {
-        guard let url = ServerSettings.endpoint("/v1/models") else { return .offline }
-        var request = URLRequest(url: url, timeoutInterval: 5)
+    static func status(away: Bool) async -> ServerStatus {
+        guard let url = ServerSettings.endpoint("/v1/models", away: away) else { return .offline }
+        var request = URLRequest(url: url, timeoutInterval: away ? 6 : 3)
         authorize(&request)
         do {
             let (_, response) = try await URLSession.shared.data(for: request)
@@ -109,8 +111,10 @@ enum LlamaClient {
     }
 
     /// A streaming chat request with the system prompt (if any) in front of the history.
-    static func chatRequest(history: [ChatMessage]) throws -> URLRequest {
-        guard let url = ServerSettings.endpoint("/v1/chat/completions") else { throw LlamaError.noServer }
+    static func chatRequest(history: [ChatMessage], away: Bool) throws -> URLRequest {
+        guard let url = ServerSettings.endpoint("/v1/chat/completions", away: away) else {
+            throw LlamaError.noServer
+        }
         var messages: [RequestBody.Message] = []
         let system = ServerSettings.systemPrompt
         if !system.isEmpty {
@@ -126,14 +130,12 @@ enum LlamaClient {
         return request
     }
 
-    /// The text piece in one "data: {...}" line of the stream, if it has one.
-    static func piece(fromLine line: String) -> String? {
+    /// What one "data: {...}" line of the stream carries: a text piece, and/or (in the last one) timings.
+    static func parse(line: String) -> StreamChunk? {
         guard line.hasPrefix("data:") else { return nil }
         let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-        guard payload != "[DONE]", let data = payload.data(using: .utf8),
-              let chunk = try? JSONDecoder().decode(StreamChunk.self, from: data)
-        else { return nil }
-        return chunk.choices.first?.delta?.content
+        guard payload != "[DONE]", let data = payload.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(StreamChunk.self, from: data)
     }
 
     struct RequestBody: Encodable {
@@ -156,6 +158,24 @@ enum LlamaClient {
             let delta: Delta?
         }
 
-        let choices: [Choice]
+        /// llama-server adds these to the last chunk.
+        struct Timings: Decodable {
+            let predictedN: Int?
+            let predictedMs: Double?
+            let predictedPerSecond: Double?
+            let promptMs: Double?
+
+            enum CodingKeys: String, CodingKey {
+                case predictedN = "predicted_n"
+                case predictedMs = "predicted_ms"
+                case predictedPerSecond = "predicted_per_second"
+                case promptMs = "prompt_ms"
+            }
+        }
+
+        let choices: [Choice]?
+        let timings: Timings?
+
+        var text: String? { choices?.first?.delta?.content }
     }
 }

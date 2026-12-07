@@ -1,1 +1,1 @@
-Start, stop and restart the server on your Mac from the app (Settings, or the Start button on the home screen when it's stopped). Needs the Mac helper from mac/install.sh, which also starts the server automatically at login.
+Use it away from home with Tailscale (set the Mac's Tailscale address in Settings). Search chats, and long-press to rename. Speed shown under each reply. Share to Qwen: qwen:// links open a new chat with the shared text.

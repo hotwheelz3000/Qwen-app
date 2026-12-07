@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(ChatStore.self) private var store
     @AppStorage(ServerSettings.urlKey) private var serverURL = ServerSettings.defaultURL
+    @AppStorage(ServerSettings.awayURLKey) private var awayURL = ""
     @AppStorage(ServerSettings.apiKeyKey) private var apiKey = ""
     @AppStorage(ServerSettings.systemPromptKey) private var systemPrompt = ""
     @AppStorage(Theme.accentKey) private var accentHex = Theme.defaultAccent
@@ -22,6 +23,15 @@ struct SettingsView: View {
                     Text("Your Mac")
                 } footer: {
                     Text("The server's address on your home Wi-Fi, and the key in ~/models/key.txt on the Mac.")
+                }
+                .listRowBackground(Theme.surface)
+
+                Section {
+                    plainField("http://100.x.y.z:8080", text: $awayURL)
+                } header: {
+                    Text("Away from home (Tailscale)")
+                } footer: {
+                    Text("With Tailscale on the Mac and this phone, put the Mac's Tailscale address here. The app uses it when the home address doesn't answer.")
                 }
                 .listRowBackground(Theme.surface)
 

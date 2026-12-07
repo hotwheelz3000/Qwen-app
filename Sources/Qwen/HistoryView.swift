@@ -5,6 +5,19 @@ struct HistoryView: View {
     @Binding var showSettings: Bool
     @Environment(ChatStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+    @State private var renaming: Conversation?
+    @State private var newTitle = ""
+
+    /// Chats whose title or messages contain the search text.
+    private var shown: [Conversation] {
+        let query = search.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return store.sorted }
+        return store.sorted.filter { conversation in
+            conversation.title.localizedCaseInsensitiveContains(query)
+                || conversation.messages.contains { $0.content.localizedCaseInsensitiveContains(query) }
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -20,8 +33,8 @@ struct HistoryView: View {
                 .listRowBackground(Theme.surface)
 
                 if !store.conversations.isEmpty {
-                    Section("Recents") {
-                        ForEach(store.sorted) { conversation in
+                    Section(search.isEmpty ? "Recents" : "Results") {
+                        ForEach(shown) { conversation in
                             Button {
                                 store.currentID = conversation.id
                                 dismiss()
@@ -29,9 +42,18 @@ struct HistoryView: View {
                                 row(conversation)
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                Button("Rename", systemImage: "pencil") {
+                                    newTitle = conversation.title
+                                    renaming = conversation
+                                }
+                                Button("Delete", systemImage: "trash", role: .destructive) {
+                                    store.delete(conversation.id)
+                                }
+                            }
                         }
                         .onDelete { offsets in
-                            let ids = offsets.map { store.sorted[$0].id }
+                            let ids = offsets.map { shown[$0].id }
                             for id in ids {
                                 store.delete(id)
                             }
@@ -43,6 +65,15 @@ struct HistoryView: View {
             .scrollContentBackground(.hidden)
             .background(Theme.background)
             .navigationTitle("Chats")
+            .searchable(text: $search, prompt: "Search chats")
+            .alert("Rename chat", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("Title", text: $newTitle)
+                Button("Save") {
+                    if let renaming { store.rename(renaming.id, to: newTitle) }
+                    renaming = nil
+                }
+                Button("Cancel", role: .cancel) { renaming = nil }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button {
