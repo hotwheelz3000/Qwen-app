@@ -155,10 +155,32 @@ enum LlamaClient {
 
     /// A short non-streaming question with a yes/no answer; nil if the server didn't answer.
     static func yesNo(system: String, user: String, away: Bool) async -> Bool? {
+        guard let answer = await complete(system: system, user: user, maxTokens: 3, away: away) else { return nil }
+        return answer.lowercased().contains("yes")
+    }
+
+    /// Turns a question into a short search query, the way a person searches: a few specific
+    /// words, typos fixed, the year added for recent things. nil if the server didn't answer.
+    static func searchQuery(for question: String, away: Bool) async -> String? {
+        let today = Date().formatted(date: .long, time: .omitted)
+        let system = """
+        Today is \(today). Rewrite the user's message as a web search query: 2 to 6 specific keywords, \
+        typos fixed, no question words or filler. If it asks about something recent, the latest or \
+        current state of something, add the year it most likely refers to. Reply with only the query.
+        """
+        guard var query = await complete(system: system, user: String(question.prefix(400)), maxTokens: 24, away: away)
+        else { return nil }
+        query = query.components(separatedBy: .newlines).first ?? query
+        query = query.trimmingCharacters(in: CharacterSet(charactersIn: " \"'`.").union(.whitespaces))
+        return query.count >= 3 ? query : nil
+    }
+
+    /// One short non-streaming reply at temperature 0.
+    static func complete(system: String, user: String, maxTokens: Int, away: Bool) async -> String? {
         struct Body: Encodable {
             let messages: [RequestBody.Message]
             var model = "local"
-            var max_tokens = 3
+            let max_tokens: Int
             var temperature = 0.0
             var stream = false
         }
@@ -174,15 +196,17 @@ enum LlamaClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         authorize(&request)
-        let body = Body(messages: [.init(role: "system", content: system), .init(role: "user", content: user)])
+        let body = Body(
+            messages: [.init(role: "system", content: system), .init(role: "user", content: user)],
+            max_tokens: maxTokens
+        )
         guard let encoded = try? JSONEncoder().encode(body) else { return nil }
         request.httpBody = encoded
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
-              let decoded = try? JSONDecoder().decode(Response.self, from: data),
-              let answer = decoded.choices?.first?.message?.content?.lowercased()
+              let decoded = try? JSONDecoder().decode(Response.self, from: data)
         else { return nil }
-        return answer.contains("yes")
+        return decoded.choices?.first?.message?.content
     }
 
     /// What one "data: {...}" line of the stream carries: a text piece, and/or (in the last one) timings.

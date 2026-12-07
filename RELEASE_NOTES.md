@@ -1,1 +1,1 @@
-Web answers prefer the newest news: more results per search, sorted newest first, and Qwen is told that when results disagree the newest one is correct.
+Smarter web search: Qwen first rewrites your question into a short search query (typos fixed, year added for recent things), uses the news feed for "today / latest / score" questions, tries a second search when the first comes back thin, and ranks reliable sources first and social posts last. Answers go with what the newest reliable sources agree on.

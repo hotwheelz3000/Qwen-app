@@ -282,7 +282,7 @@ final class ChatStore {
                 if await SearchDecision.needsSearch(query, away: usingAway) {
                     activity = "Searching the web…"
                     do {
-                        let outcome = try await WebSearch.search(query)
+                        let outcome = try await WebSearch.search(question: query, away: usingAway)
                         sources = outcome.results
                         summary = outcome.summary
                         if sources?.isEmpty == true {

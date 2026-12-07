@@ -77,33 +77,98 @@ enum WebSearch {
         (UserDefaults.standard.string(forKey: provider.keyStorage) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Searches with the chosen provider; if that fails (out of searches, bad key) and the other
-    /// provider has a key, tries that one.
-    static func search(_ query: String) async throws -> SearchOutcome {
+    /// Searches the way a person would: a short rewritten query, news mode for breaking topics,
+    /// a second try from another angle when the first comes back thin, then the results ranked
+    /// with reliable sources up and social posts down, newest first.
+    static func search(question: String, away: Bool) async throws -> SearchOutcome {
+        let query = await LlamaClient.searchQuery(for: question, away: away) ?? freshQuery(question)
+        let news = SearchDecision.isBreaking(question)
+        var outcome = try await searchWithFallback(query, news: news)
+        if outcome.results.count < 3, let more = try? await searchWithFallback(freshQuery(question), news: false) {
+            var seen = Set(outcome.results.map(\.url))
+            outcome.results += more.results.filter { seen.insert($0.url).inserted }
+            outcome.summary = outcome.summary ?? more.summary
+        }
+        outcome.results = ranked(outcome.results)
+        return outcome
+    }
+
+    /// The chosen provider; if it fails (out of searches, bad key) and the other has a key, that one.
+    private static func searchWithFallback(_ query: String, news: Bool) async throws -> SearchOutcome {
         let first = provider
         let second: SearchProvider = first == .tavily ? .you : .tavily
         do {
-            return try await search(query, with: first)
+            return try await search(query, news: news, with: first)
         } catch {
             guard !key(for: second).isEmpty else { throw error }
-            return try await search(query, with: second)
+            return try await search(query, news: news, with: second)
         }
     }
 
-    private static func search(_ query: String, with provider: SearchProvider) async throws -> SearchOutcome {
+    private static func search(_ query: String, news: Bool, with provider: SearchProvider) async throws -> SearchOutcome {
         let key = key(for: provider)
         guard !key.isEmpty else { throw WebSearchError.noKey(provider) }
-        let trimmed = String(freshQuery(query).prefix(380))
+        let trimmed = String(query.prefix(380))
         switch provider {
-        case .tavily: return try await tavily(trimmed, key: key)
+        case .tavily: return try await tavily(trimmed, news: news, key: key)
         case .you: return SearchOutcome(results: try await you(trimmed, key: key), summary: nil)
         }
     }
 
+    // MARK: Ranking
+
+    /// Original and established sources.
+    private static let reliableHosts = [
+        "apnews.com", "reuters.com", "bbc.com", "bbc.co.uk", "npr.org", "nytimes.com", "wsj.com",
+        "washingtonpost.com", "theguardian.com", "bloomberg.com", "cnbc.com", "cnn.com", "nbcnews.com",
+        "cbsnews.com", "abcnews.go.com", "wikipedia.org", "britannica.com", "nba.com", "nfl.com", "mlb.com",
+        "nhl.com", "espn.com", "cbssports.com", "si.com", "theathletic.com", "apple.com", "who.int",
+        "nature.com", "billboard.com", "variety.com", "hollywoodreporter.com", "theverge.com", "techcrunch.com",
+    ]
+
+    /// Opinions and reposts: kept, but after everything else.
+    private static let lowHosts = [
+        "x.com", "twitter.com", "facebook.com", "instagram.com", "tiktok.com", "reddit.com", "quora.com",
+        "pinterest.com", "youtube.com", "threads.net", "medium.com", "vocal.media",
+    ]
+
+    /// 0 reliable, 1 everything else, 2 social and forums.
+    static func tier(_ host: String) -> Int {
+        let host = host.lowercased()
+        func matches(_ list: [String]) -> Bool {
+            list.contains { host == $0 || host.hasSuffix("." + $0) }
+        }
+        if host.hasSuffix(".gov") || host.hasSuffix(".edu") || matches(reliableHosts) { return 0 }
+        if matches(lowHosts) { return 2 }
+        return 1
+    }
+
+    /// Social and forum posts last; the rest newest first, reliable sources first on a tie.
+    static func ranked(_ results: [SearchResult]) -> [SearchResult] {
+        let keyed = results.enumerated().map {
+            (offset: $0.offset, result: $0.element, tier: tier($0.element.host), date: parseDate($0.element.date))
+        }
+        return keyed.sorted { lhs, rhs in
+            if (lhs.tier == 2) != (rhs.tier == 2) { return rhs.tier == 2 }
+            switch (lhs.date, rhs.date) {
+            case let (left?, right?) where left != right:
+                return left > right
+            case (.some, nil):
+                return true
+            case (nil, .some):
+                return false
+            default:
+                return lhs.tier != rhs.tier ? lhs.tier < rhs.tier : lhs.offset < rhs.offset
+            }
+        }
+        .map(\.result)
+    }
+
     // POST https://api.tavily.com/search
-    private static func tavily(_ query: String, key: String) async throws -> SearchOutcome {
+    private static func tavily(_ query: String, news: Bool, key: String) async throws -> SearchOutcome {
         struct Body: Encodable {
             let query: String
+            let topic: String
             var max_results = 8
             var search_depth = "basic"
             var include_answer = "basic"
@@ -126,7 +191,7 @@ enum WebSearch {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONEncoder().encode(Body(query: query))
+        request.httpBody = try JSONEncoder().encode(Body(query: query, topic: news ? "news" : "general"))
         let data = try await send(request)
         let response = try JSONDecoder().decode(Response.self, from: data)
         let results: [SearchResult] = (response.results ?? []).compactMap { item in
@@ -137,21 +202,7 @@ enum WebSearch {
             )
         }
         let summary = response.answer?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return SearchOutcome(results: newestFirst(results), summary: summary?.isEmpty == false ? summary : nil)
-    }
-
-    /// Dated results first, newest at the top; undated ones keep their order after them.
-    static func newestFirst(_ results: [SearchResult]) -> [SearchResult] {
-        let dated = results.enumerated().map { (offset: $0.offset, result: $0.element, date: parseDate($0.element.date)) }
-        return dated.sorted { lhs, rhs in
-            switch (lhs.date, rhs.date) {
-            case let (left?, right?): left > right
-            case (.some, nil): true
-            case (nil, .some): false
-            case (nil, nil): lhs.offset < rhs.offset
-            }
-        }
-        .map(\.result)
+        return SearchOutcome(results: results, summary: summary?.isEmpty == false ? summary : nil)
     }
 
     /// Reads the date formats search providers use (ISO 8601, RFC 1123, plain yyyy-MM-dd).
@@ -232,7 +283,7 @@ enum WebSearch {
             lines.append("Search summary: \(summary)")
             lines.append("")
         }
-        lines.append("Results are listed newest first.")
+        lines.append("Results are listed newest first, with social posts and forums last.")
         lines.append("")
         for (index, result) in results.prefix(6).enumerated() {
             let date = result.date.map { " (published \($0))" } ?? ""
@@ -240,7 +291,7 @@ enum WebSearch {
             lines.append(String(result.snippet.prefix(600)))
             lines.append("")
         }
-        lines.append("When results disagree, the newest one is correct: older ones may describe something still in progress that has since finished.")
+        lines.append("Go with what the newest reliable sources agree on. When results disagree, the newest one is correct: older ones may describe something still in progress that has since finished.")
         lines.append("Answer the question below from these results, in one to three sentences.")
         lines.append("No citation markers and no notes about sources. If they don't answer it, say so in one sentence.")
         return lines.joined(separator: "\n")

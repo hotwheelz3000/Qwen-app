@@ -23,6 +23,18 @@ enum SearchDecision {
         "what does", "how do i", "how to", "define", "calculate",
     ]
 
+    /// Words that mean "right now": these searches use the news feed.
+    private static let breakingWords: Set<String> = [
+        "today", "tonight", "yesterday", "now", "live", "breaking", "latest", "score", "scores", "this week",
+    ]
+
+    /// Asks about something happening now (scores, today's news), not just something recent.
+    static func isBreaking(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        let words = Set(lower.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        return !words.isDisjoint(with: breakingWords) || lower.contains("this week") || lower.contains("right now")
+    }
+
     /// true / false when the words settle it; nil when it's unclear.
     static func fromKeywords(_ text: String) -> Bool? {
         let lower = text.lowercased()
