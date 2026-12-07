@@ -99,15 +99,11 @@ struct Greeting: View {
     @Environment(\.accentHex) private var accentHex
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.space4) {
-            Spacer()
+        VStack(spacing: Theme.space4) {
             Text(Self.greeting)
                 .font(Theme.display)
                 .foregroundStyle(Theme.text)
-            HStack(spacing: Theme.space2) {
-                Readout(text: store.modelLabel, highlighted: true)
-                Readout(text: store.routeLabel)
-            }
+                .multilineTextAlignment(.center)
 
             if store.status == .stopped || store.status == .starting {
                 Button {
@@ -131,11 +127,9 @@ struct Greeting: View {
                 .disabled(store.controlBusy || store.status == .starting)
                 .padding(.top, Theme.space2)
             }
-            Spacer()
-            Spacer()
         }
         .padding(.horizontal, Theme.space6)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     static var greeting: String {

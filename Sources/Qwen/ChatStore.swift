@@ -54,7 +54,9 @@ final class ChatStore {
     /// "QWEN3 4B" from the model's file name, for the readouts.
     var modelLabel: String {
         guard let id = modelID else { return "QWEN" }
-        let name = id.replacingOccurrences(of: ".gguf", with: "")
+        // The id can be a full path on the Mac; keep only the file name.
+        let file = id.split(separator: "/").last.map(String.init) ?? id
+        let name = file.replacingOccurrences(of: ".gguf", with: "")
         let parts = name.split(separator: "-").prefix(2)
         return parts.joined(separator: " ").uppercased()
     }

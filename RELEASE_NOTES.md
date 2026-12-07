@@ -1,1 +1,1 @@
-New look ("Studio"): dark rack-style design with one signal colour (lime by default), mono readouts for the model, connection and speed, a level-meter while Qwen works, press feedback on every button, and cleaner source lists and code blocks. Accent presets are now Lime, Amber, Ember, Rose, Violet and Chalk; Dark is the default.
+Greeting is centred with nothing under it. The model readout shows just the model name (it was showing the full path on the Mac). Start / Stop / Restart in Settings are tiles that don't wrap at large text sizes.
