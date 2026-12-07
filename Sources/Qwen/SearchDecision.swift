@@ -39,6 +39,8 @@ enum SearchDecision {
     private static let pageWords = [
         "recipe", "ingredients", "instructions", "step by step", "steps to", "how to make", "how do i make",
         "how to cook", "how to bake", "guide", "tutorial", "directions",
+        // A round-up of many games is one scoreboard page, not one game's recap.
+        "scores", "results", "standings", "schedule", "scoreboard",
     ]
 
     static func wantsPage(_ text: String) -> Bool {

@@ -253,12 +253,25 @@ enum WebSearch {
         return nil
     }
 
-    /// Searches lean on what's newest: a question with no year gets "as of <month year>" added.
+    /// Searches lean on what's newest: "last night" / "yesterday" / "today" become the actual date,
+    /// and a question with no year gets "as of <month year>" added.
     static func freshQuery(_ query: String) -> String {
+        let calendar = Calendar.current
+        let now = Date()
+        // Before 5 a.m., "today" still means the day that just ended.
+        let today = calendar.component(.hour, from: now) < 5 ? calendar.date(byAdding: .day, value: -1, to: now) ?? now : now
+        let yesterday = calendar.date(byAdding: .day, value: -1, to: today) ?? today
+        func day(_ date: Date) -> String { date.formatted(.dateTime.month(.wide).day().year()) }
+        var query = query.replacingOccurrences(of: "’", with: "'")
+        for (pattern, date) in [
+            (#"(?i)\blast night'?s?\b|\byesterday'?s?\b"#, calendar.component(.hour, from: now) < 5 ? today : yesterday),
+            (#"(?i)\btonight'?s?\b|\btoday'?s?\b"#, today),
+        ] {
+            query = query.replacingOccurrences(of: pattern, with: day(date), options: .regularExpression)
+        }
         let hasYear = query.range(of: #"\b(19|20)\d{2}\b"#, options: .regularExpression) != nil
         guard !hasYear else { return query }
-        let now = Date().formatted(.dateTime.month(.wide).year())
-        return "\(query) (as of \(now))"
+        return "\(query) (as of \(now.formatted(.dateTime.month(.wide).year())))"
     }
 
     // POST https://api.firecrawl.dev/v2/search
@@ -440,6 +453,7 @@ enum WebSearch {
         }
         lines.append("Go with what the newest reliable sources agree on. When results disagree, the newest one is correct: older ones may describe something still in progress that has since finished.")
         lines.append("Answer the question below from these results, in one to three sentences.")
+        lines.append("If it asks for scores or results: list every game you find, one per line (winner first with the score), not just one.")
         lines.append("If it asks for a recipe, steps or instructions: pick the single best result that has the full page text and give its complete recipe or steps (ingredients with amounts, then numbered steps). Don't summarize or compare several options.")
         lines.append("No citation markers and no notes about sources. If they don't answer it, say so in one sentence.")
         return lines.joined(separator: "\n")
