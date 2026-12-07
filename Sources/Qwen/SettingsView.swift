@@ -13,6 +13,7 @@ struct SettingsView: View {
     @AppStorage(WebSearch.autoKey) private var searchAuto = true
     @AppStorage(WebSearch.providerKey) private var searchProvider = SearchProvider.tavily
     @AppStorage(WebSearch.tavilyKeyKey) private var tavilyKey = ""
+    @AppStorage(WebSearch.firecrawlKeyKey) private var firecrawlKey = ""
     @AppStorage(WebSearch.youKeyKey) private var youKey = ""
     @State private var checking = false
 
@@ -86,6 +87,8 @@ struct SettingsView: View {
                     .pickerStyle(.segmented)
                     plainField("Tavily API key", text: $tavilyKey)
                         .font(.body.monospaced())
+                    plainField("Firecrawl API key (backup)", text: $firecrawlKey)
+                        .font(.body.monospaced())
                     plainField("You.com API key (optional backup)", text: $youKey)
                         .font(.body.monospaced())
                     if let signup = searchProvider.signupURL {
@@ -94,7 +97,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Web search")
                 } footer: {
-                    Text("Qwen searches only when a question needs current info (news, scores, prices, recent events). If one provider fails or runs out, the other is used. Tavily: 1,000 free searches a month. You.com: 100 a day.")
+                    Text("Qwen searches only when a question needs current info (news, scores, prices, recent events). If one provider fails or runs out, the next one with a key is used. Tavily and Firecrawl: about 1,000 free searches a month each. You.com: 100 a day.")
                 }
                 .listRowBackground(Theme.surface)
 

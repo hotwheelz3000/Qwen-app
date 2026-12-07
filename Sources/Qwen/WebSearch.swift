@@ -1,13 +1,14 @@
 import Foundation
 
 enum SearchProvider: String, CaseIterable, Identifiable {
-    case tavily, you
+    case tavily, firecrawl, you
 
     var id: Self { self }
 
     var label: String {
         switch self {
         case .tavily: "Tavily"
+        case .firecrawl: "Firecrawl"
         case .you: "You.com"
         }
     }
@@ -15,6 +16,7 @@ enum SearchProvider: String, CaseIterable, Identifiable {
     var keyStorage: String {
         switch self {
         case .tavily: WebSearch.tavilyKeyKey
+        case .firecrawl: WebSearch.firecrawlKeyKey
         case .you: WebSearch.youKeyKey
         }
     }
@@ -22,6 +24,7 @@ enum SearchProvider: String, CaseIterable, Identifiable {
     var signupURL: URL? {
         switch self {
         case .tavily: URL(string: "https://app.tavily.com")
+        case .firecrawl: URL(string: "https://www.firecrawl.dev/app/api-keys")
         case .you: URL(string: "https://you.com/platform")
         }
     }
@@ -57,11 +60,12 @@ enum WebSearchError: LocalizedError {
     }
 }
 
-/// Web search before answering, with Tavily or You.com (chosen in Settings).
+/// Web search before answering, with Tavily, Firecrawl or You.com (chosen in Settings).
 enum WebSearch {
     static let autoKey = "searchAuto"
     static let providerKey = "searchProvider"
     static let tavilyKeyKey = "tavilyKey"
+    static let firecrawlKeyKey = "firecrawlKey"
     static let youKeyKey = "youKey"
 
     static var provider: SearchProvider {
@@ -93,16 +97,19 @@ enum WebSearch {
         return outcome
     }
 
-    /// The chosen provider; if it fails (out of searches, bad key) and the other has a key, that one.
+    /// The chosen provider first; if it fails (out of searches, bad key), each other provider
+    /// that has a key, in the order Tavily, Firecrawl, You.com.
     private static func searchWithFallback(_ query: String, news: Bool) async throws -> SearchOutcome {
-        let first = provider
-        let second: SearchProvider = first == .tavily ? .you : .tavily
-        do {
-            return try await search(query, news: news, with: first)
-        } catch {
-            guard !key(for: second).isEmpty else { throw error }
-            return try await search(query, news: news, with: second)
+        let order = [provider] + SearchProvider.allCases.filter { $0 != provider && !key(for: $0).isEmpty }
+        var lastError: Error = WebSearchError.noKey(provider)
+        for candidate in order {
+            do {
+                return try await search(query, news: news, with: candidate)
+            } catch {
+                lastError = error
+            }
         }
+        throw lastError
     }
 
     private static func search(_ query: String, news: Bool, with provider: SearchProvider) async throws -> SearchOutcome {
@@ -111,6 +118,7 @@ enum WebSearch {
         let trimmed = String(query.prefix(380))
         switch provider {
         case .tavily: return try await tavily(trimmed, news: news, key: key)
+        case .firecrawl: return SearchOutcome(results: try await firecrawl(trimmed, news: news, key: key), summary: nil)
         case .you: return SearchOutcome(results: try await you(trimmed, key: key), summary: nil)
         }
     }
@@ -224,6 +232,49 @@ enum WebSearch {
         guard !hasYear else { return query }
         let now = Date().formatted(.dateTime.month(.wide).year())
         return "\(query) (as of \(now))"
+    }
+
+    // POST https://api.firecrawl.dev/v2/search
+    // Web results carry `description`; news results carry `snippet` and `date` (e.g. "2 days ago").
+    private static func firecrawl(_ query: String, news: Bool, key: String) async throws -> [SearchResult] {
+        struct Body: Encodable {
+            let query: String
+            let sources: [String]
+            var limit = 6
+            var country = "US"
+        }
+        struct Response: Decodable {
+            struct Item: Decodable {
+                let url: String?
+                let title: String?
+                let description: String?
+                let snippet: String?
+                let date: String?
+            }
+            struct Results: Decodable {
+                let web: [Item]?
+                let news: [Item]?
+            }
+
+            let data: Results?
+        }
+
+        guard let url = URL(string: "https://api.firecrawl.dev/v2/search") else { return [] }
+        var request = URLRequest(url: url, timeoutInterval: 25)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        request.httpBody = try JSONEncoder().encode(Body(query: query, sources: news ? ["news", "web"] : ["web"]))
+        let data = try await send(request)
+        let response = try JSONDecoder().decode(Response.self, from: data)
+        let items = (response.data?.news ?? []) + (response.data?.web ?? [])
+        return items.compactMap { item in
+            guard let link = item.url else { return nil }
+            return SearchResult(
+                title: item.title ?? link, url: link,
+                snippet: item.snippet ?? item.description ?? "", date: item.date
+            )
+        }
     }
 
     // POST https://ydc-index.io/v1/search
