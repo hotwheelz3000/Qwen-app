@@ -152,6 +152,17 @@ final class ChatStore {
         var pieces = 0
         var timings: LlamaClient.StreamChunk.Timings?
         do {
+            // The phone may have left (or joined) home Wi-Fi since the last check: confirm the route
+            // first, so the request doesn't hang on an address that can't answer.
+            await ensureRoute()
+            switch status {
+            case .offline, .unknown:
+                throw URLError(.cannotConnectToHost)
+            case .stopped:
+                throw RouteError.stopped
+            default:
+                break
+            }
             let request = try LlamaClient.chatRequest(history: history, away: usingAway)
             let (bytes, response) = try await URLSession.shared.bytes(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode != 200 {
@@ -191,6 +202,23 @@ final class ChatStore {
             markError(error.localizedDescription, replyID: replyID, in: conversationID)
         }
         finish(replyID: replyID, in: conversationID)
+    }
+
+    /// Quick check of the address in use; if it doesn't answer, try home and Tailscale again.
+    private func ensureRoute() async {
+        if await LlamaClient.status(away: usingAway) == .online {
+            status = .online
+            return
+        }
+        await refreshStatus()
+    }
+
+    enum RouteError: LocalizedError {
+        case stopped
+
+        var errorDescription: String? {
+            "The server on your Mac is stopped. Tap Start server, or Start in Settings."
+        }
     }
 
     /// The server's own numbers when it sends them; otherwise measured here (one piece ≈ one token).

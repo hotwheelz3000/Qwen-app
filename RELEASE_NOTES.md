@@ -1,1 +1,1 @@
-Use it away from home with Tailscale (set the Mac's Tailscale address in Settings). Search chats, and long-press to rename. Speed shown under each reply. Share to Qwen: qwen:// links open a new chat with the shared text.
+Fix: sending a message now checks the connection first and switches between home Wi-Fi and Tailscale, instead of waiting forever on an address that can't answer. If the server is stopped, the chat says so right away.
