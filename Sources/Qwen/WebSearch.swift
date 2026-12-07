@@ -104,7 +104,7 @@ enum WebSearch {
     private static func tavily(_ query: String, key: String) async throws -> SearchOutcome {
         struct Body: Encodable {
             let query: String
-            var max_results = 5
+            var max_results = 8
             var search_depth = "basic"
             var include_answer = "basic"
             var include_published_date = true
@@ -137,7 +137,34 @@ enum WebSearch {
             )
         }
         let summary = response.answer?.trimmingCharacters(in: .whitespacesAndNewlines)
-        return SearchOutcome(results: results, summary: summary?.isEmpty == false ? summary : nil)
+        return SearchOutcome(results: newestFirst(results), summary: summary?.isEmpty == false ? summary : nil)
+    }
+
+    /// Dated results first, newest at the top; undated ones keep their order after them.
+    static func newestFirst(_ results: [SearchResult]) -> [SearchResult] {
+        let dated = results.enumerated().map { (offset: $0.offset, result: $0.element, date: parseDate($0.element.date)) }
+        return dated.sorted { lhs, rhs in
+            switch (lhs.date, rhs.date) {
+            case let (left?, right?): left > right
+            case (.some, nil): true
+            case (nil, .some): false
+            case (nil, nil): lhs.offset < rhs.offset
+            }
+        }
+        .map(\.result)
+    }
+
+    /// Reads the date formats search providers use (ISO 8601, RFC 1123, plain yyyy-MM-dd).
+    static func parseDate(_ text: String?) -> Date? {
+        guard let text, !text.isEmpty else { return nil }
+        if let date = try? Date(text, strategy: .iso8601) { return date }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        for format in ["EEE, dd MMM yyyy HH:mm:ss zzz", "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: text) { return date }
+        }
+        return nil
     }
 
     /// Searches lean on what's newest: a question with no year gets "as of <month year>" added.
@@ -205,12 +232,15 @@ enum WebSearch {
             lines.append("Search summary: \(summary)")
             lines.append("")
         }
-        for (index, result) in results.enumerated() {
-            let date = result.date.map { " (\($0))" } ?? ""
+        lines.append("Results are listed newest first.")
+        lines.append("")
+        for (index, result) in results.prefix(6).enumerated() {
+            let date = result.date.map { " (published \($0))" } ?? ""
             lines.append("[\(index + 1)] \(result.title)\(date)")
-            lines.append(String(result.snippet.prefix(700)))
+            lines.append(String(result.snippet.prefix(600)))
             lines.append("")
         }
+        lines.append("When results disagree, the newest one is correct: older ones may describe something still in progress that has since finished.")
         lines.append("Answer the question below from these results, in one to three sentences.")
         lines.append("No citation markers and no notes about sources. If they don't answer it, say so in one sentence.")
         return lines.joined(separator: "\n")

@@ -1,1 +1,1 @@
-Better web answers: searches now ask for the latest results (the current month and year are added when your question has no year), Tavily's own short answer is included, and the results go right in front of your question with an instruction to trust them over the model's older knowledge.
+Web answers prefer the newest news: more results per search, sorted newest first, and Qwen is told that when results disagree the newest one is correct.
