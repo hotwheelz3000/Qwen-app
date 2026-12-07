@@ -123,7 +123,11 @@ final class ChatStore {
             modelID = await LlamaClient.modelID(away: away)
         }
         fastOnline = await LlamaClient.status(away: away, tier: .fast) == .online
-        brainOnline = RemoteConfig.current.brain != false && (await LlamaClient.brainOnline(away: away))
+        if RemoteConfig.current.brain != false {
+            brainOnline = await LlamaClient.brainOnline(away: away)
+        } else {
+            brainOnline = false
+        }
         if fastOnline, fastModelID == nil {
             fastModelID = await LlamaClient.modelID(away: away, tier: .fast)
         }
