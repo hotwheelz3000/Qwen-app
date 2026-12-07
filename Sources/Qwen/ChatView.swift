@@ -4,123 +4,245 @@ import SwiftUI
 import UIKit
 #endif
 
-/// One chat: messages, and the input bar with Send / Stop.
+/// One chat (or the greeting when none is open) with the composer at the bottom.
 struct ChatView: View {
-    let conversationID: UUID
+    let conversationID: UUID?
 
     @Environment(ChatStore.self) private var store
     @State private var draft = ""
+    @State private var sendCount = 0
     @FocusState private var inputFocused: Bool
 
     private let bottomID = "bottom"
 
     var body: some View {
-        let conversation = store.conversation(conversationID)
-        let messages = conversation?.messages ?? []
-        let isStreaming = store.streamingID == conversationID
+        let messages = conversationID.flatMap { store.conversation($0) }?.messages ?? []
+        let isStreaming = conversationID != nil && store.streamingID == conversationID
 
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(messages) { message in
-                        MessageBubble(message: message, isWaiting: isStreaming && message.id == messages.last?.id)
-                            .id(message.id)
+        Group {
+            if messages.isEmpty {
+                Greeting()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture { inputFocused = false }
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 22) {
+                            ForEach(messages) { message in
+                                MessageRow(
+                                    message: message,
+                                    isStreaming: isStreaming && message.id == messages.last?.id,
+                                    isLast: message.id == messages.last?.id,
+                                    onRetry: { if let id = conversationID { store.retry(in: id) } }
+                                )
+                                .id(message.id)
+                            }
+                            Color.clear
+                                .frame(height: 1)
+                                .id(bottomID)
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 12)
                     }
-                    Color.clear
-                        .frame(height: 1)
-                        .id(bottomID)
+                    .scrollDismissesKeyboard(.interactively)
+                    .onAppear { proxy.scrollTo(bottomID, anchor: .bottom) }
+                    .onChange(of: conversationID) { proxy.scrollTo(bottomID, anchor: .bottom) }
+                    .onChange(of: messages.last?.content) { proxy.scrollTo(bottomID, anchor: .bottom) }
+                    .onChange(of: messages.count) {
+                        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(bottomID, anchor: .bottom) }
+                    }
                 }
-                .padding()
             }
-            .scrollDismissesKeyboard(.interactively)
-            .onAppear { proxy.scrollTo(bottomID, anchor: .bottom) }
-            .onChange(of: messages.last?.content) { proxy.scrollTo(bottomID, anchor: .bottom) }
-            .onChange(of: messages.count) { proxy.scrollTo(bottomID, anchor: .bottom) }
         }
+        .background(Theme.background.ignoresSafeArea())
         .safeAreaInset(edge: .bottom) {
-            inputBar(isStreaming: isStreaming)
+            Composer(
+                draft: $draft,
+                isStreaming: isStreaming,
+                isBusy: store.streamingID != nil,
+                focused: $inputFocused,
+                onSend: send,
+                onStop: { store.stop() }
+            )
         }
-        .navigationTitle(conversation?.title ?? "Chat")
-        .onAppear {
-            if messages.isEmpty { inputFocused = true }
-        }
+        .sensoryFeedback(.impact(weight: .light), trigger: sendCount)
     }
 
-    private func inputBar(isStreaming: Bool) -> some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            TextField("Message", text: $draft, axis: .vertical)
-                .lineLimit(1...6)
-                .textFieldStyle(.plain)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 20))
-                .focused($inputFocused)
-
-            if isStreaming {
-                Button {
-                    store.stop()
-                } label: {
-                    Image(systemName: "stop.circle.fill")
-                        .font(.system(size: 32))
-                }
-                .accessibilityLabel("Stop")
-            } else {
-                Button {
-                    store.send(draft, in: conversationID)
-                    draft = ""
-                } label: {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 32))
-                }
-                .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.streamingID != nil)
-                .accessibilityLabel("Send")
-            }
-        }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
-        .background(.bar)
+    private func send() {
+        store.send(draft)
+        draft = ""
+        sendCount += 1
     }
 }
 
-struct MessageBubble: View {
-    let message: ChatMessage
-    /// True while this is the reply being streamed and nothing has arrived yet.
-    let isWaiting: Bool
+/// Shown when no chat is open.
+struct Greeting: View {
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "sparkle")
+                .font(.system(size: 34, weight: .medium))
+                .foregroundStyle(.tint)
+            Text(Self.greeting)
+                .font(.system(size: 32, weight: .regular, design: .serif))
+                .multilineTextAlignment(.center)
+            Text("Running on your Mac")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .padding()
+    }
 
-    private var isUser: Bool { message.role == .user }
+    static var greeting: String {
+        switch Calendar.current.component(.hour, from: Date()) {
+        case 0..<5: "Up late?"
+        case 5..<12: "Good morning"
+        case 12..<17: "Good afternoon"
+        default: "Good evening"
+        }
+    }
+}
+
+struct MessageRow: View {
+    let message: ChatMessage
+    /// This is the reply being written right now.
+    let isStreaming: Bool
+    let isLast: Bool
+    let onRetry: () -> Void
+
+    @State private var copied = false
 
     var body: some View {
-        HStack {
-            if isUser { Spacer(minLength: 40) }
-            Group {
-                if message.content.isEmpty && isWaiting {
-                    ProgressView()
-                        .accessibilityLabel("Waiting for reply")
+        if message.role == .user {
+            HStack {
+                Spacer(minLength: 48)
+                Text(message.content)
+                    .lineSpacing(3)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
+                if message.content.isEmpty && isStreaming {
+                    ThinkingDots()
+                        .padding(.vertical, 6)
+                } else if message.isError {
+                    Label(message.content, systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(.red)
                 } else {
-                    Text(Self.render(message.content))
+                    MarkdownView(text: message.content)
                         .textSelection(.enabled)
                 }
-            }
-            .padding(12)
-            .foregroundStyle(isUser ? Color.white : (message.isError ? Color.red : Color.primary))
-            .background(
-                isUser ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary),
-                in: RoundedRectangle(cornerRadius: 16)
-            )
-            #if canImport(UIKit)
-            .contextMenu {
-                Button("Copy", systemImage: "doc.on.doc") {
-                    UIPasteboard.general.string = message.content
+
+                if !isStreaming {
+                    actions
                 }
             }
-            #endif
-            if !isUser { Spacer(minLength: 40) }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    /// Bold, italics, `code` and links; line breaks kept.
-    static func render(_ text: String) -> AttributedString {
-        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-        return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    private var actions: some View {
+        HStack(spacing: 18) {
+            if !message.isError {
+                Button {
+                    #if canImport(UIKit)
+                    UIPasteboard.general.string = message.content
+                    #endif
+                    copied = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        copied = false
+                    }
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                }
+                .accessibilityLabel(copied ? "Copied" : "Copy reply")
+                .sensoryFeedback(.success, trigger: copied) { _, new in new }
+            }
+            if isLast {
+                Button(action: onRetry) {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .accessibilityLabel("Retry")
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .buttonStyle(.plain)
+    }
+}
+
+/// Three dots that pulse while the model reads the prompt.
+struct ThinkingDots: View {
+    @State private var animating = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(0..<3, id: \.self) { index in
+                Circle()
+                    .fill(.tint)
+                    .frame(width: 8, height: 8)
+                    .scaleEffect(animating ? 1 : 0.6)
+                    .opacity(animating ? 1 : 0.3)
+                    .animation(
+                        .easeInOut(duration: 0.6).repeatForever().delay(Double(index) * 0.2),
+                        value: animating
+                    )
+            }
+        }
+        .onAppear { animating = true }
+        .accessibilityLabel("Thinking")
+    }
+}
+
+/// The rounded input box with the send / stop button inside it.
+struct Composer: View {
+    @Binding var draft: String
+    let isStreaming: Bool
+    let isBusy: Bool
+    var focused: FocusState<Bool>.Binding
+    let onSend: () -> Void
+    let onStop: () -> Void
+
+    private var canSend: Bool {
+        !isBusy && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 6) {
+            TextField("Message Qwen", text: $draft, axis: .vertical)
+                .lineLimit(1...8)
+                .textFieldStyle(.plain)
+                .focused(focused)
+                .padding(.leading, 16)
+                .padding(.vertical, 13)
+
+            Button {
+                if isStreaming { onStop() } else { onSend() }
+            } label: {
+                Image(systemName: isStreaming ? "stop.fill" : "arrow.up")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 34, height: 34)
+                    .background(
+                        Circle().fill(canSend || isStreaming ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.secondary.opacity(0.35)))
+                    )
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend && !isStreaming)
+            .padding(6)
+            .accessibilityLabel(isStreaming ? "Stop" : "Send")
+            .animation(.easeOut(duration: 0.15), value: canSend)
+        }
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Theme.border, lineWidth: 1))
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .background(Theme.background.ignoresSafeArea(edges: .bottom))
     }
 }

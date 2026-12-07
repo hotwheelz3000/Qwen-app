@@ -7,6 +7,8 @@ import Observation
 final class ChatStore {
     var conversations: [Conversation] = []
     var streamingID: UUID?
+    /// The chat on screen. nil shows the greeting; the chat is made on the first send.
+    var currentID: UUID?
     var status: ServerStatus = .unknown
 
     private var streamTask: Task<Void, Never>?
@@ -24,15 +26,9 @@ final class ChatStore {
         conversations.first { $0.id == id }
     }
 
-    func newConversation() -> UUID {
-        let conversation = Conversation()
-        conversations.append(conversation)
-        save()
-        return conversation.id
-    }
-
     func delete(_ id: UUID) {
         if streamingID == id { stop() }
+        if currentID == id { currentID = nil }
         conversations.removeAll { $0.id == id }
         save()
     }
@@ -41,14 +37,41 @@ final class ChatStore {
         status = await LlamaClient.status()
     }
 
-    func send(_ text: String, in id: UUID) {
+    /// Sends in the current chat, starting a new one if none is open.
+    func send(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, streamingID == nil, let index = index(of: id) else { return }
+        guard !trimmed.isEmpty, streamingID == nil else { return }
+
+        let id: UUID
+        if let current = currentID, index(of: current) != nil {
+            id = current
+        } else {
+            let conversation = Conversation()
+            conversations.append(conversation)
+            id = conversation.id
+            currentID = id
+        }
+        guard let index = index(of: id) else { return }
 
         conversations[index].messages.append(ChatMessage(role: .user, content: trimmed))
         if conversations[index].title == Conversation.untitled {
             conversations[index].title = String(trimmed.prefix(40))
         }
+        startReply(at: index)
+    }
+
+    /// Drops the last reply and asks again.
+    func retry(in id: UUID) {
+        guard streamingID == nil, let index = index(of: id) else { return }
+        while conversations[index].messages.last?.role == .assistant {
+            conversations[index].messages.removeLast()
+        }
+        guard conversations[index].messages.last?.role == .user else { return }
+        startReply(at: index)
+    }
+
+    private func startReply(at index: Int) {
+        let id = conversations[index].id
         let history = conversations[index].messages.filter { !$0.isError && !$0.content.isEmpty }
         let reply = ChatMessage(role: .assistant, content: "")
         conversations[index].messages.append(reply)
@@ -136,7 +159,7 @@ final class ChatStore {
         guard let data = try? Data(contentsOf: fileURL),
               let saved = try? JSONDecoder().decode([Conversation].self, from: data)
         else { return }
-        conversations = saved
+        conversations = saved.filter { !$0.messages.isEmpty }
     }
 
     private func save() {

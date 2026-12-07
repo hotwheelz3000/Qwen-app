@@ -1,12 +1,14 @@
 import SwiftUI
 
-/// Server address, key and optional system prompt.
+/// Server address and key, colors, and an optional system prompt.
 struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(ChatStore.self) private var store
     @AppStorage(ServerSettings.urlKey) private var serverURL = ServerSettings.defaultURL
     @AppStorage(ServerSettings.apiKeyKey) private var apiKey = ""
     @AppStorage(ServerSettings.systemPromptKey) private var systemPrompt = ""
+    @AppStorage(Theme.accentKey) private var accentHex = Theme.defaultAccent
+    @AppStorage(Theme.appearanceKey) private var appearance = Appearance.system
     @State private var checking = false
 
     var body: some View {
@@ -21,6 +23,7 @@ struct SettingsView: View {
                 } footer: {
                     Text("The server's address on your home Wi-Fi, and the key in ~/models/key.txt on the Mac.")
                 }
+                .listRowBackground(Theme.surface)
 
                 Section("Connection") {
                     HStack {
@@ -34,6 +37,29 @@ struct SettingsView: View {
                         }
                     }
                 }
+                .listRowBackground(Theme.surface)
+
+                Section("Appearance") {
+                    Picker("Mode", selection: $appearance) {
+                        ForEach(Appearance.allCases) { mode in
+                            Text(mode.label).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Accent color")
+                        HStack(spacing: 12) {
+                            ForEach(Theme.presets) { preset in
+                                swatch(preset)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+
+                    ColorPicker("Custom color", selection: customColor, supportsOpacity: false)
+                }
+                .listRowBackground(Theme.surface)
 
                 Section {
                     TextField("Optional instructions for every chat", text: $systemPrompt, axis: .vertical)
@@ -41,12 +67,16 @@ struct SettingsView: View {
                 } header: {
                     Text("System prompt")
                 }
+                .listRowBackground(Theme.surface)
 
                 Section {
                     Text(BuildInfo.label)
                         .foregroundStyle(.secondary)
                 }
+                .listRowBackground(Theme.surface)
             }
+            .scrollContentBackground(.hidden)
+            .background(Theme.background)
             .navigationTitle("Settings")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -57,6 +87,36 @@ struct SettingsView: View {
                 Task { await store.refreshStatus() }
             }
         }
+        .tint(Color(hex: accentHex))
+        .preferredColorScheme(appearance.scheme)
+    }
+
+    private var customColor: Binding<Color> {
+        Binding(
+            get: { Color(hex: accentHex) },
+            set: { accentHex = $0.hexString }
+        )
+    }
+
+    private func swatch(_ preset: AccentPreset) -> some View {
+        let selected = preset.hex.caseInsensitiveCompare(accentHex) == .orderedSame
+        return Button {
+            accentHex = preset.hex
+        } label: {
+            Circle()
+                .fill(Color(hex: preset.hex))
+                .frame(width: 32, height: 32)
+                .overlay {
+                    if selected {
+                        Image(systemName: "checkmark")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(.white)
+                    }
+                }
+                .overlay(Circle().stroke(Color.primary.opacity(selected ? 0.5 : 0), lineWidth: 2).padding(-4))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(preset.name + (selected ? ", selected" : ""))
     }
 
     private func plainField(_ prompt: String, text: Binding<String>) -> some View {

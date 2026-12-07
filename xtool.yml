@@ -7,3 +7,4 @@ product: Qwen
 # app's version (change it by hand for a new version); the Build IPA workflow
 # sets CFBundleVersion to the build number automatically.
 infoPath: Qwen-Info.plist
+iconPath: Resources/AppIcon.png

@@ -1,1 +1,1 @@
-First version: chat with the Qwen model running on your Mac (llama-mc) over home Wi-Fi. Streaming replies, saved chats, server status dot, and Settings for the address, key and an optional system prompt.
+New look: greeting screen, cleaner chat with formatted replies and code blocks, a rounded message box, thinking dots, copy and retry under replies, and a chat list in the menu. Settings now has Appearance (Auto / Light / Dark) and accent colors, including a custom color. New app icon.
