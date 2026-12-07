@@ -131,6 +131,38 @@ enum LlamaClient {
         return request
     }
 
+    /// A short non-streaming question with a yes/no answer; nil if the server didn't answer.
+    static func yesNo(system: String, user: String, away: Bool) async -> Bool? {
+        struct Body: Encodable {
+            let messages: [RequestBody.Message]
+            var model = "local"
+            var max_tokens = 3
+            var temperature = 0.0
+            var stream = false
+        }
+        struct Response: Decodable {
+            struct Choice: Decodable {
+                struct Message: Decodable { let content: String? }
+                let message: Message?
+            }
+            let choices: [Choice]?
+        }
+        guard let url = ServerSettings.endpoint("/v1/chat/completions", away: away) else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 25)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        authorize(&request)
+        let body = Body(messages: [.init(role: "system", content: system), .init(role: "user", content: user)])
+        guard let encoded = try? JSONEncoder().encode(body) else { return nil }
+        request.httpBody = encoded
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let decoded = try? JSONDecoder().decode(Response.self, from: data),
+              let answer = decoded.choices?.first?.message?.content?.lowercased()
+        else { return nil }
+        return answer.contains("yes")
+    }
+
     /// What one "data: {...}" line of the stream carries: a text piece, and/or (in the last one) timings.
     static func parse(line: String) -> StreamChunk? {
         guard line.hasPrefix("data:") else { return nil }

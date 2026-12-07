@@ -10,6 +10,7 @@ struct SettingsView: View {
     @AppStorage(ServerSettings.systemPromptKey) private var systemPrompt = ""
     @AppStorage(Theme.accentKey) private var accentHex = Theme.defaultAccent
     @AppStorage(Theme.appearanceKey) private var appearance = Appearance.system
+    @AppStorage(WebSearch.autoKey) private var searchAuto = true
     @AppStorage(WebSearch.providerKey) private var searchProvider = SearchProvider.tavily
     @AppStorage(WebSearch.tavilyKeyKey) private var tavilyKey = ""
     @AppStorage(WebSearch.youKeyKey) private var youKey = ""
@@ -76,13 +77,16 @@ struct SettingsView: View {
                 .listRowBackground(Theme.surface)
 
                 Section {
-                    Picker("Provider", selection: $searchProvider) {
+                    Toggle("Search the web automatically", isOn: $searchAuto)
+                    Picker("Search with", selection: $searchProvider) {
                         ForEach(SearchProvider.allCases) { provider in
                             Text(provider.label).tag(provider)
                         }
                     }
                     .pickerStyle(.segmented)
-                    plainField("\(searchProvider.label) API key", text: searchProvider == .tavily ? $tavilyKey : $youKey)
+                    plainField("Tavily API key", text: $tavilyKey)
+                        .font(.body.monospaced())
+                    plainField("You.com API key (optional backup)", text: $youKey)
                         .font(.body.monospaced())
                     if let signup = searchProvider.signupURL {
                         Link("Get a free \(searchProvider.label) key", destination: signup)
@@ -90,7 +94,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Web search")
                 } footer: {
-                    Text("Tap the globe in the message box to search the web before Qwen answers. Tavily: 1,000 free searches a month. You.com: 100 a day.")
+                    Text("Qwen searches only when a question needs current info (news, scores, prices, recent events). If one provider fails or runs out, the other is used. Tavily: 1,000 free searches a month. You.com: 100 a day.")
                 }
                 .listRowBackground(Theme.surface)
 

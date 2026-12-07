@@ -16,6 +16,8 @@ struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     var sources: [SearchResult]?
     /// Why web search didn't run or failed, shown under the reply.
     var searchNote: String?
+    /// The app was sent to the background and the reply was cut off; it resumes when the app is back.
+    var interrupted: Bool?
 }
 
 struct ReplyStats: Codable, Hashable, Sendable {

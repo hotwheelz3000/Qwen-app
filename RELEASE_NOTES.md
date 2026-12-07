@@ -1,1 +1,1 @@
-Web search: tap the globe in the message box and Qwen answers from the latest web results (Tavily or You.com, set your free key in Settings), with sources listed under the reply. Qwen now always knows today's date.
+Web search is automatic now: Qwen searches only when a question needs current info, no button. If Tavily runs out, a You.com key takes over. Leaving the app no longer kills a reply: it gets extra time, resumes when you come back if it was cut off, and you get a "Qwen replied" notification when it finishes in the background.

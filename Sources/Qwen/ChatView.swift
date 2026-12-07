@@ -176,6 +176,11 @@ struct MessageRow: View {
                         .textSelection(.enabled)
                 }
 
+                if message.interrupted == true && !isStreaming {
+                    Label("Cut off when you left the app. It picks up again when you're back.", systemImage: "pause.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 if let note = message.searchNote {
                     Label(note, systemImage: "globe")
                         .font(.caption)
@@ -293,7 +298,6 @@ struct ThinkingDots: View {
 
 /// The rounded input box with the send / stop button inside it.
 struct Composer: View {
-    @AppStorage(WebSearch.enabledKey) private var searchEnabled = false
     @Binding var draft: String
     let isStreaming: Bool
     let isBusy: Bool
@@ -306,27 +310,12 @@ struct Composer: View {
     }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 2) {
-            Button {
-                searchEnabled.toggle()
-            } label: {
-                Image(systemName: "globe")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(searchEnabled ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(searchEnabled ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.clear)))
-            }
-            .buttonStyle(.plain)
-            .padding(.leading, 6)
-            .padding(.bottom, 6)
-            .accessibilityLabel(searchEnabled ? "Web search on" : "Web search off")
-            .sensoryFeedback(.selection, trigger: searchEnabled)
-
-            TextField(searchEnabled ? "Search the web…" : "Message Qwen", text: $draft, axis: .vertical)
+        HStack(alignment: .bottom, spacing: 6) {
+            TextField("Message Qwen", text: $draft, axis: .vertical)
                 .lineLimit(1...8)
                 .textFieldStyle(.plain)
                 .focused(focused)
-                .padding(.leading, 6)
+                .padding(.leading, 16)
                 .padding(.vertical, 13)
 
             Button {

@@ -1,5 +1,10 @@
 import Foundation
 import Observation
+import UserNotifications
+
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// All chats, the reply being streamed, and the server status.
 @MainActor
@@ -23,6 +28,17 @@ final class ChatStore {
     var activity: String?
 
     private var streamTask: Task<Void, Never>?
+    /// Foreground state, from the scene phase.
+    private var isActive = true
+    /// The app went to the background while a reply was coming in.
+    private var backgroundedDuringStream = false
+    /// The Stop button was tapped (so a cancelled request is not an interruption).
+    private var userStopped = false
+    /// A chat whose reply was cut off in the background, resumed when the app is active again.
+    private var resumeID: UUID?
+    #if canImport(UIKit)
+    private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+    #endif
     private let fileURL = URL.documentsDirectory.appending(path: "conversations.json")
 
     init() {
@@ -132,23 +148,93 @@ final class ChatStore {
         startReply(at: index)
     }
 
-    private func startReply(at index: Int) {
+    /// Asks again after an interruption, reusing that reply's web results (no new search).
+    private func resume(_ id: UUID) {
+        guard streamingID == nil, let index = index(of: id),
+              let last = conversations[index].messages.last, last.role == .assistant, last.interrupted == true
+        else { return }
+        let sources = last.sources
+        conversations[index].messages.removeLast()
+        startReply(at: index, reuseSources: sources)
+    }
+
+    private func startReply(at index: Int, reuseSources: [SearchResult]? = nil) {
         let id = conversations[index].id
         let history = conversations[index].messages.filter { !$0.isError && !$0.content.isEmpty }
         let reply = ChatMessage(role: .assistant, content: "")
         conversations[index].messages.append(reply)
         conversations[index].updatedAt = Date()
         streamingID = id
+        userStopped = false
+        backgroundedDuringStream = !isActive
         save()
+        askNotificationPermissionOnce()
 
-        streamTask = Task { await self.stream(history: history, conversationID: id, replyID: reply.id) }
+        streamTask = Task {
+            await self.stream(history: history, conversationID: id, replyID: reply.id, reuseSources: reuseSources)
+        }
+    }
+
+    /// Called from the scene phase. Going to the background asks iOS for extra time; coming back
+    /// resumes a reply that was cut off.
+    func sceneChanged(active: Bool) {
+        isActive = active
+        if active {
+            endBackgroundTask()
+            if let id = resumeID, streamingID == nil {
+                resumeID = nil
+                resume(id)
+            }
+            Task { await refreshStatus() }
+        } else if streamingID != nil {
+            backgroundedDuringStream = true
+            beginBackgroundTask()
+        }
+    }
+
+    private func beginBackgroundTask() {
+        #if canImport(UIKit)
+        guard backgroundTask == .invalid else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Qwen reply") { [weak self] in
+            Task { @MainActor in self?.endBackgroundTask() }
+        }
+        #endif
+    }
+
+    private func endBackgroundTask() {
+        #if canImport(UIKit)
+        guard backgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
+        #endif
+    }
+
+    private func askNotificationPermissionOnce() {
+        let key = "askedNotifications"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+    }
+
+    /// "Qwen replied" when a reply finishes while you're in another app.
+    private func notifyReplied(_ text: String, title: String) {
+        let content = UNMutableNotificationContent()
+        content.title = "Qwen replied"
+        content.subtitle = title
+        content.body = String(text.prefix(140))
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request) { _ in }
     }
 
     func stop() {
+        userStopped = true
+        resumeID = nil
         streamTask?.cancel()
     }
 
-    private func stream(history: [ChatMessage], conversationID: UUID, replyID: UUID) async {
+    private func stream(
+        history: [ChatMessage], conversationID: UUID, replyID: UUID, reuseSources: [SearchResult]?
+    ) async {
         let started = Date()
         var firstToken: Date?
         var pieces = 0
@@ -166,23 +252,28 @@ final class ChatStore {
                 break
             }
             var searchContext: String?
-            if WebSearch.isEnabled, let query = history.last(where: { $0.role == .user })?.content {
-                activity = "Searching the web…"
-                do {
-                    let results = try await WebSearch.search(query)
-                    try Task.checkCancellation()
-                    if results.isEmpty {
-                        setSearch(note: "No web results found.", sources: nil, replyID: replyID, in: conversationID)
-                    } else {
-                        searchContext = WebSearch.context(for: results)
-                        setSearch(note: nil, sources: results, replyID: replyID, in: conversationID)
+            var sources = reuseSources
+            if sources == nil, WebSearch.autoEnabled, let query = history.last(where: { $0.role == .user })?.content {
+                activity = "Thinking…"
+                if await SearchDecision.needsSearch(query, away: usingAway) {
+                    activity = "Searching the web…"
+                    do {
+                        sources = try await WebSearch.search(query)
+                        if sources?.isEmpty == true {
+                            setSearch(note: "No web results found.", sources: nil, replyID: replyID, in: conversationID)
+                        }
+                    } catch {
+                        setSearch(note: error.localizedDescription, sources: nil, replyID: replyID, in: conversationID)
                     }
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    setSearch(note: error.localizedDescription, sources: nil, replyID: replyID, in: conversationID)
                 }
+                try Task.checkCancellation()
+            }
+            if let sources, !sources.isEmpty {
+                searchContext = WebSearch.context(for: sources)
+                setSearch(note: nil, sources: sources, replyID: replyID, in: conversationID)
                 activity = "Reading results…"
+            } else {
+                activity = nil
             }
             let request = try LlamaClient.chatRequest(history: history, away: usingAway, searchContext: searchContext)
             let (bytes, response) = try await URLSession.shared.bytes(for: request)
@@ -209,20 +300,39 @@ final class ChatStore {
                 Self.stats(timings: timings, started: started, firstToken: firstToken, pieces: pieces),
                 replyID: replyID, in: conversationID
             )
-        } catch is CancellationError {
-            // Stopped by the user; keep what arrived.
-        } catch let error as URLError where error.code == .cancelled {
-            // Same: the stop button cancels the request.
-        } catch let error as URLError {
+        } catch {
+            handle(error, replyID: replyID, in: conversationID)
+        }
+        finish(replyID: replyID, in: conversationID)
+    }
+
+    /// Sorts out how a reply ended early: the Stop button, the app going to the background, or a real error.
+    private func handle(_ error: Error, replyID: UUID, in conversationID: UUID) {
+        let urlError = error as? URLError
+        let cancelled = error is CancellationError || urlError?.code == .cancelled
+        if userStopped && cancelled { return }
+        if backgroundedDuringStream && (cancelled || urlError != nil) {
+            markInterrupted(replyID: replyID, in: conversationID)
+            resumeID = conversationID
+            return
+        }
+        if cancelled { return }
+        if let urlError {
             let hint = ServerSettings.hasAwayURL
                 ? "Is the server running, and is Tailscale on?"
                 : "Is the server running, and are you on home Wi-Fi?"
-            markError("Can't reach your Mac (\(error.localizedDescription)). \(hint)", replyID: replyID, in: conversationID)
+            markError("Can't reach your Mac (\(urlError.localizedDescription)). \(hint)", replyID: replyID, in: conversationID)
             status = .offline
-        } catch {
+        } else {
             markError(error.localizedDescription, replyID: replyID, in: conversationID)
         }
-        finish(replyID: replyID, in: conversationID)
+    }
+
+    private func markInterrupted(replyID: UUID, in conversationID: UUID) {
+        guard let index = index(of: conversationID),
+              let messageIndex = conversations[index].messages.firstIndex(where: { $0.id == replyID })
+        else { return }
+        conversations[index].messages[messageIndex].interrupted = true
     }
 
     /// Quick check of the address in use; if it doesn't answer, try home and Tailscale again.
@@ -287,18 +397,26 @@ final class ChatStore {
 
     private func finish(replyID: UUID, in conversationID: UUID) {
         if let index = index(of: conversationID),
-           let messageIndex = conversations[index].messages.firstIndex(where: { $0.id == replyID }),
-           conversations[index].messages[messageIndex].content.isEmpty {
-            conversations[index].messages[messageIndex].content = "(stopped)"
-            conversations[index].messages[messageIndex].isError = true
-        }
-        if let index = index(of: conversationID) {
+           let messageIndex = conversations[index].messages.firstIndex(where: { $0.id == replyID }) {
+            let message = conversations[index].messages[messageIndex]
+            if message.content.isEmpty && message.interrupted != true {
+                conversations[index].messages[messageIndex].content = "(stopped)"
+                conversations[index].messages[messageIndex].isError = true
+            } else if !isActive && !message.isError && message.interrupted != true {
+                notifyReplied(message.content, title: conversations[index].title)
+            }
             conversations[index].updatedAt = Date()
         }
         streamingID = nil
         streamTask = nil
         activity = nil
+        endBackgroundTask()
         save()
+        // Cut off while away but the app is already back: pick it up now.
+        if isActive, let id = resumeID {
+            resumeID = nil
+            resume(id)
+        }
     }
 
     private func index(of id: UUID) -> Int? {

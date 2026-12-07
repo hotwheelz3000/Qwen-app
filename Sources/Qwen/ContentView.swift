@@ -71,9 +71,7 @@ struct ContentView: View {
         }
         .onOpenURL { store.handle($0) }
         .onChange(of: scenePhase) {
-            if scenePhase == .active {
-                Task { await store.refreshStatus() }
-            }
+            store.sceneChanged(active: scenePhase == .active)
         }
     }
 

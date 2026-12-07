@@ -53,7 +53,7 @@ enum WebSearchError: LocalizedError {
 
 /// Web search before answering, with Tavily or You.com (chosen in Settings).
 enum WebSearch {
-    static let enabledKey = "searchEnabled"
+    static let autoKey = "searchAuto"
     static let providerKey = "searchProvider"
     static let tavilyKeyKey = "tavilyKey"
     static let youKeyKey = "youKey"
@@ -62,16 +62,29 @@ enum WebSearch {
         SearchProvider(rawValue: UserDefaults.standard.string(forKey: providerKey) ?? "") ?? .tavily
     }
 
-    static var isEnabled: Bool {
-        UserDefaults.standard.bool(forKey: enabledKey)
+    /// On unless turned off in Settings.
+    static var autoEnabled: Bool {
+        UserDefaults.standard.object(forKey: autoKey) as? Bool ?? true
     }
 
     static func key(for provider: SearchProvider) -> String {
         (UserDefaults.standard.string(forKey: provider.keyStorage) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Searches with the chosen provider; if that fails (out of searches, bad key) and the other
+    /// provider has a key, tries that one.
     static func search(_ query: String) async throws -> [SearchResult] {
-        let provider = provider
+        let first = provider
+        let second: SearchProvider = first == .tavily ? .you : .tavily
+        do {
+            return try await search(query, with: first)
+        } catch {
+            guard !key(for: second).isEmpty else { throw error }
+            return try await search(query, with: second)
+        }
+    }
+
+    private static func search(_ query: String, with provider: SearchProvider) async throws -> [SearchResult] {
         let key = key(for: provider)
         guard !key.isEmpty else { throw WebSearchError.noKey(provider) }
         let trimmed = String(query.prefix(380))
