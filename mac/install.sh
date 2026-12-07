@@ -80,9 +80,24 @@ cat > "$AGENTS/$CONTROL.plist" <<PLIST
 </plist>
 PLIST
 
+# Unload each agent, wait until launchd has really let go (a running server takes a moment
+# to stop; loading again too soon fails with "Bootstrap failed: 5"), then load it again.
 for label in $FAST $SERVER $CONTROL; do
     launchctl bootout "$DOMAIN/$label" 2>/dev/null || true
-    launchctl bootstrap "$DOMAIN" "$AGENTS/$label.plist"
+    tries=0
+    while launchctl print "$DOMAIN/$label" >/dev/null 2>&1 && [ $tries -lt 20 ]; do
+        sleep 0.5
+        tries=$((tries + 1))
+    done
+    loaded=0
+    for attempt in 1 2 3; do
+        if launchctl bootstrap "$DOMAIN" "$AGENTS/$label.plist" 2>/dev/null; then
+            loaded=1
+            break
+        fi
+        sleep 2
+    done
+    [ $loaded -eq 1 ] || fail "Couldn't load $label. Run this script again; if it still fails, restart the Mac and run it once more."
 done
 
 echo "Installed. Both models are starting now (the 9B about 15 seconds after the 4B) and start by themselves at every login."
