@@ -1,4 +1,3 @@
-import PhotosUI
 import SwiftUI
 
 #if canImport(UIKit)
@@ -11,7 +10,6 @@ struct ChatView: View {
 
     @Environment(ChatStore.self) private var store
     @State private var draft = ""
-    @State private var photo: Data?
     @State private var dictation = Dictation()
     @State private var sendCount = 0
     @FocusState private var inputFocused: Bool
@@ -69,7 +67,6 @@ struct ChatView: View {
         .safeAreaInset(edge: .bottom) {
             Composer(
                 draft: $draft,
-                photo: $photo,
                 dictation: dictation,
                 isStreaming: isStreaming,
                 isBusy: store.streamingID != nil,
@@ -93,9 +90,8 @@ struct ChatView: View {
 
     private func send() {
         if dictation.isRecording { dictation.stop() }
-        store.send(draft, image: photo)
+        store.send(draft)
         draft = ""
-        photo = nil
         sendCount += 1
     }
 }
@@ -163,20 +159,6 @@ struct MessageRow: View {
     var body: some View {
         if message.role == .user {
             VStack(alignment: .trailing, spacing: Theme.space2) {
-                #if canImport(UIKit)
-                if let data = message.imageData, let image = UIImage(data: data) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 180, height: 180)
-                        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
-                                .stroke(Theme.border, lineWidth: 1)
-                        )
-                        .accessibilityLabel("Photo")
-                }
-                #endif
                 if !message.content.isEmpty {
                     HStack {
                         Spacer(minLength: 48)
@@ -425,7 +407,6 @@ struct ThinkingDots: View {
 /// The message field with the send / stop button inside it.
 struct Composer: View {
     @Binding var draft: String
-    @Binding var photo: Data?
     let dictation: Dictation
     let isStreaming: Bool
     let isBusy: Bool
@@ -434,41 +415,15 @@ struct Composer: View {
     let onStop: () -> Void
 
     @Environment(\.accentHex) private var accentHex
-    @State private var pickerItem: PhotosPickerItem?
     /// What was typed before dictation started; the spoken words go after it.
     @State private var typedBeforeDictation = ""
 
     private var canSend: Bool {
-        !isBusy && (photo != nil || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        !isBusy && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.space2) {
-            #if canImport(UIKit)
-            if let photo, let image = UIImage(data: photo) {
-                ZStack(alignment: .topTrailing) {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 72, height: 72)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    Button {
-                        self.photo = nil
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 20))
-                            .symbolRenderingMode(.palette)
-                            .foregroundStyle(.white, .black.opacity(0.6))
-                            .frame(width: 44, height: 44, alignment: .topTrailing)
-                            .contentShape(Rectangle())
-                    }
-                    .offset(x: 10, y: -10)
-                    .accessibilityLabel("Remove photo")
-                }
-                .padding(.leading, Theme.space4)
-                .padding(.top, Theme.space3)
-            }
-            #endif
             if let error = dictation.error {
                 Text(error)
                     .font(.caption)
@@ -477,36 +432,13 @@ struct Composer: View {
                     .padding(.top, Theme.space2)
             }
         HStack(alignment: .bottom, spacing: Theme.space1) {
-            PhotosPicker(selection: $pickerItem, matching: .images) {
-                Image(systemName: "photo")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(Theme.textMuted)
-                    .frame(width: 40, height: 40)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(PressStyle())
-            .padding(.leading, Theme.space1)
-            .padding(.bottom, Theme.space1)
-            .accessibilityLabel("Add photo")
-            .onChange(of: pickerItem) {
-                guard let item = pickerItem else { return }
-                Task {
-                    #if canImport(UIKit)
-                    if let data = try? await item.loadTransferable(type: Data.self) {
-                        photo = PhotoPrep.jpeg(from: data)
-                    }
-                    #endif
-                    pickerItem = nil
-                }
-            }
-
             TextField(dictation.isRecording ? "Listening…" : "Ask Qwen", text: $draft, axis: .vertical)
                 .font(Theme.body)
                 .lineLimit(1...8)
                 .textFieldStyle(.plain)
                 .foregroundStyle(Theme.text)
                 .focused(focused)
-                .padding(.leading, Theme.space1)
+                .padding(.leading, Theme.space4)
                 .padding(.vertical, 12)
 
             Button {

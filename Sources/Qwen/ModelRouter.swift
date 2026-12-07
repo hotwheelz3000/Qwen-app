@@ -15,7 +15,6 @@ enum ModelRouter {
     /// who won) go to the 4B even with search results, so they come back in seconds.
     static func tier(for history: [ChatMessage], searched: Bool, pageText: Bool = false) -> ModelTier {
         if pageText { return .smart }
-        if history.last(where: { $0.role == .user })?.imageData != nil { return .smart }
         guard let last = history.last(where: { $0.role == .user })?.content.lowercased() else { return .smart }
         if smartPhrases.contains(where: { last.contains($0) }) { return .smart }
         if searched {
