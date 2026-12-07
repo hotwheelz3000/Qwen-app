@@ -9,53 +9,8 @@ struct ContentView: View {
     @State private var showSettings = false
 
     var body: some View {
-        NavigationStack {
-            ChatView(conversationID: store.currentID)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button {
-                            showHistory = true
-                        } label: {
-                            Image(systemName: "line.3.horizontal")
-                        }
-                        .accessibilityLabel("Chats")
-                    }
-                    ToolbarItem(placement: .principal) {
-                        Button {
-                            showSettings = true
-                        } label: {
-                            VStack(spacing: 1) {
-                                Text(title)
-                                    .font(.headline)
-                                    .fontDesign(.serif)
-                                    .lineLimit(1)
-                                HStack(spacing: 4) {
-                                    StatusDot(status: store.status, size: 6)
-                                    Text(statusLine)
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .foregroundStyle(.primary)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(title). Server: \(store.status.label). Opens settings.")
-                    }
-                    ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            store.currentID = nil
-                        } label: {
-                            Image(systemName: "square.and.pencil")
-                        }
-                        .disabled(store.currentID == nil)
-                        .accessibilityLabel("New chat")
-                    }
-                }
-            #if os(iOS)
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(Theme.background, for: .navigationBar)
-            #endif
-        }
+        ChatView(conversationID: store.currentID)
+            .safeAreaInset(edge: .top, spacing: 0) { header }
         .sheet(isPresented: $showHistory) {
             HistoryView(showSettings: $showSettings)
         }
@@ -75,8 +30,49 @@ struct ContentView: View {
         }
     }
 
-    private var statusLine: String {
-        store.usingAway && store.status == .online ? "Connected · Tailscale" : store.status.label
+    /// Studio header: chats on the left, the chat title and the Mac's state in the middle
+    /// (tap for Settings), new chat on the right.
+    private var header: some View {
+        HStack(spacing: Theme.space3) {
+            StudioIconButton(systemImage: "line.3.horizontal", label: "Chats") {
+                showHistory = true
+            }
+            Button {
+                showSettings = true
+            } label: {
+                VStack(spacing: Theme.space1) {
+                    Text(title)
+                        .font(Theme.title)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        StatusDot(status: store.status, size: 7)
+                        Text(store.routeLabel)
+                            .font(Theme.data)
+                            .foregroundStyle(Theme.textMuted)
+                            .lineLimit(1)
+                            .contentTransition(.opacity)
+                    }
+                    .animation(Theme.enter, value: store.routeLabel)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(minHeight: Theme.controlSize)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle(scale: 0.97))
+            .accessibilityLabel("\(title). \(store.status.label). Opens settings.")
+            StudioIconButton(systemImage: "plus", label: "New chat", kind: .filled) {
+                withAnimation(Theme.enter) { store.currentID = nil }
+            }
+            .disabled(store.currentID == nil)
+            .opacity(store.currentID == nil ? 0.4 : 1)
+        }
+        .padding(.horizontal, Theme.space4)
+        .padding(.vertical, Theme.space2)
+        .background(Theme.background.ignoresSafeArea(edges: .top))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Theme.border).frame(height: 1)
+        }
     }
 
     private var title: String {

@@ -25,10 +25,11 @@ struct ChatView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .contentShape(Rectangle())
                     .onTapGesture { inputFocused = false }
+                    .transition(.opacity)
             } else {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 22) {
+                        LazyVStack(alignment: .leading, spacing: Theme.space6) {
                             ForEach(messages) { message in
                                 MessageRow(
                                     message: message,
@@ -37,24 +38,30 @@ struct ChatView: View {
                                     onRetry: { if let id = conversationID { store.retry(in: id) } }
                                 )
                                 .id(message.id)
+                                .transition(.asymmetric(
+                                    insertion: .opacity.combined(with: .offset(y: 8)),
+                                    removal: .opacity
+                                ))
                             }
                             Color.clear
                                 .frame(height: 1)
                                 .id(bottomID)
                         }
-                        .padding(.horizontal, 18)
-                        .padding(.vertical, 12)
+                        .padding(.horizontal, Theme.space4)
+                        .padding(.vertical, Theme.space5)
+                        .animation(Theme.enter, value: messages.count)
                     }
                     .scrollDismissesKeyboard(.interactively)
                     .onAppear { proxy.scrollTo(bottomID, anchor: .bottom) }
                     .onChange(of: conversationID) { proxy.scrollTo(bottomID, anchor: .bottom) }
                     .onChange(of: messages.last?.content) { proxy.scrollTo(bottomID, anchor: .bottom) }
                     .onChange(of: messages.count) {
-                        withAnimation(.easeOut(duration: 0.25)) { proxy.scrollTo(bottomID, anchor: .bottom) }
+                        withAnimation(Theme.enter) { proxy.scrollTo(bottomID, anchor: .bottom) }
                     }
                 }
             }
         }
+        .animation(Theme.enter, value: messages.isEmpty)
         .background(Theme.background.ignoresSafeArea())
         .safeAreaInset(edge: .bottom) {
             Composer(
@@ -89,39 +96,46 @@ struct ChatView: View {
 /// Shown when no chat is open. Offers to start the server when it's stopped.
 struct Greeting: View {
     @Environment(ChatStore.self) private var store
+    @Environment(\.accentHex) private var accentHex
 
     var body: some View {
-        VStack(spacing: 14) {
-            Image(systemName: "sparkle")
-                .font(.system(size: 34, weight: .medium))
-                .foregroundStyle(.tint)
+        VStack(alignment: .leading, spacing: Theme.space4) {
+            Spacer()
             Text(Self.greeting)
-                .font(.system(size: 32, weight: .regular, design: .serif))
-                .multilineTextAlignment(.center)
-            Text("Running on your Mac")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .font(Theme.display)
+                .foregroundStyle(Theme.text)
+            HStack(spacing: Theme.space2) {
+                Readout(text: store.modelLabel, highlighted: true)
+                Readout(text: store.routeLabel)
+            }
 
             if store.status == .stopped || store.status == .starting {
                 Button {
                     Task { await store.controlServer(.start) }
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: Theme.space2) {
                         if store.controlBusy || store.status == .starting {
-                            ProgressView()
+                            ProgressView().tint(Color.onAccent(accentHex))
                         } else {
                             Image(systemName: "play.fill")
                         }
                         Text(store.status == .starting ? "Starting server…" : "Start server")
                     }
-                    .padding(.horizontal, 6)
+                    .font(Theme.label)
+                    .foregroundStyle(Color.onAccent(accentHex))
+                    .padding(.horizontal, Theme.space4)
+                    .frame(height: Theme.controlSize)
+                    .background(.tint, in: RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous))
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(PressStyle(scale: 0.96))
                 .disabled(store.controlBusy || store.status == .starting)
-                .padding(.top, 8)
+                .padding(.top, Theme.space2)
             }
+            Spacer()
+            Spacer()
         }
-        .padding()
+        .padding(.horizontal, Theme.space6)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     static var greeting: String {
@@ -149,28 +163,40 @@ struct MessageRow: View {
             HStack {
                 Spacer(minLength: 48)
                 Text(message.content)
+                    .font(Theme.body)
                     .lineSpacing(3)
+                    .foregroundStyle(Theme.text)
                     .textSelection(.enabled)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 11)
-                    .background(Theme.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .padding(.horizontal, Theme.space4)
+                    .padding(.vertical, Theme.space3)
+                    .background(Theme.raised, in: userShape)
+                    .overlay(userShape.stroke(Theme.border, lineWidth: 1))
             }
         } else {
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: Theme.space3) {
+                HStack(spacing: Theme.space2) {
+                    Readout(text: store.modelLabel, highlighted: true)
+                    if message.sources?.isEmpty == false {
+                        Readout(text: "\(message.sources?.count ?? 0) SOURCES")
+                    }
+                }
+
                 if message.content.isEmpty && isStreaming {
-                    HStack(spacing: 10) {
+                    HStack(spacing: Theme.space3) {
                         ThinkingDots()
                         if let activity = store.activity {
                             Text(activity)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
+                                .font(Theme.label)
+                                .foregroundStyle(Theme.textMuted)
+                                .contentTransition(.opacity)
                         }
                     }
-                    .padding(.vertical, 6)
+                    .padding(.vertical, Theme.space1)
+                    .animation(Theme.enter, value: store.activity)
                 } else if message.isError {
                     Label(message.content, systemImage: "exclamationmark.triangle")
                         .font(.callout)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Theme.danger)
                 } else {
                     MarkdownView(text: message.content)
                         .textSelection(.enabled)
@@ -179,26 +205,34 @@ struct MessageRow: View {
                 if message.interrupted == true && !isStreaming {
                     Label("Cut off when you left the app. It picks up again when you're back.", systemImage: "pause.circle")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.textMuted)
                 }
                 if let note = message.searchNote {
                     Label(note, systemImage: "globe")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Theme.textMuted)
                 }
                 if let sources = message.sources, !sources.isEmpty, !message.content.isEmpty {
                     SourcesList(sources: sources)
                 }
                 if !isStreaming {
                     actions
+                        .transition(.opacity)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
+    private var userShape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(
+            topLeadingRadius: Theme.radiusBubble, bottomLeadingRadius: Theme.radiusBubble,
+            bottomTrailingRadius: 4, topTrailingRadius: Theme.radiusBubble, style: .continuous
+        )
+    }
+
     private var actions: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: Theme.space1) {
             if !message.isError {
                 Button {
                     #if canImport(UIKit)
@@ -211,6 +245,9 @@ struct MessageRow: View {
                     }
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: Theme.controlSize, height: Theme.controlSize)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel(copied ? "Copied" : "Copy reply")
                 .sensoryFeedback(.success, trigger: copied) { _, new in new }
@@ -218,19 +255,23 @@ struct MessageRow: View {
             if isLast {
                 Button(action: onRetry) {
                     Image(systemName: "arrow.clockwise")
+                        .frame(width: Theme.controlSize, height: Theme.controlSize)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Retry")
             }
             if let stats = message.stats {
-                Text(stats.label)
-                    .font(.caption2)
+                Text(stats.label.uppercased())
+                    .font(Theme.data)
                     .monospacedDigit()
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Theme.textFaint)
+                    .padding(.leading, Theme.space1)
             }
         }
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-        .buttonStyle(.plain)
+        .font(.system(size: 15, weight: .medium))
+        .foregroundStyle(Theme.textFaint)
+        .buttonStyle(PressStyle())
+        .padding(.leading, -Theme.space3)
     }
 }
 
@@ -239,64 +280,73 @@ struct SourcesList: View {
     let sources: [SearchResult]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Sources")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(sources.enumerated()), id: \.offset) { index, source in
                 if let url = URL(string: source.url) {
                     Link(destination: url) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text("\(index + 1)")
-                                .font(.caption2.weight(.bold))
-                                .monospacedDigit()
-                                .frame(minWidth: 16)
-                                .padding(.vertical, 1)
-                                .background(Theme.surface, in: Capsule())
-                            VStack(alignment: .leading, spacing: 1) {
+                        HStack(alignment: .firstTextBaseline, spacing: Theme.space3) {
+                            Text(String(format: "%02d", index + 1))
+                                .font(Theme.data)
+                                .foregroundStyle(Theme.textFaint)
+                            VStack(alignment: .leading, spacing: 2) {
                                 Text(source.title)
-                                    .font(.caption)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(Theme.text)
                                     .lineLimit(1)
                                 Text(source.host)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.textFaint)
                             }
+                            Spacer(minLength: 0)
+                            Image(systemName: "arrow.up.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Theme.textFaint)
                         }
+                        .padding(.horizontal, Theme.space3)
+                        .frame(minHeight: Theme.controlSize + 8)
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(PressStyle(scale: 0.98))
+                    if index < sources.count - 1 {
+                        Divider().overlay(Theme.border)
+                    }
                 }
             }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.border, lineWidth: 1))
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                .stroke(Theme.border, lineWidth: 1)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Sources")
     }
 }
 
-/// Three dots that pulse while the model reads the prompt.
+/// Three level-meter bars that rise and fall while Qwen works. Reduce Motion shows them still.
 struct ThinkingDots: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var animating = false
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .bottom, spacing: 3) {
             ForEach(0..<3, id: \.self) { index in
-                Circle()
+                RoundedRectangle(cornerRadius: 1.5)
                     .fill(.tint)
-                    .frame(width: 8, height: 8)
-                    .scaleEffect(animating ? 1 : 0.6)
-                    .opacity(animating ? 1 : 0.3)
+                    .frame(width: 4, height: animating ? 14 : 5)
                     .animation(
-                        .easeInOut(duration: 0.6).repeatForever().delay(Double(index) * 0.2),
+                        reduceMotion ? nil : .easeInOut(duration: 0.42).repeatForever().delay(Double(index) * 0.14),
                         value: animating
                     )
             }
         }
+        .frame(height: 14)
         .onAppear { animating = true }
-        .accessibilityLabel("Thinking")
+        .accessibilityLabel("Working")
     }
 }
 
-/// The rounded input box with the send / stop button inside it.
+/// The message field with the send / stop button inside it.
 struct Composer: View {
     @Binding var draft: String
     let isStreaming: Bool
@@ -305,41 +355,50 @@ struct Composer: View {
     let onSend: () -> Void
     let onStop: () -> Void
 
+    @Environment(\.accentHex) private var accentHex
+
     private var canSend: Bool {
         !isBusy && !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 6) {
-            TextField("Message Qwen", text: $draft, axis: .vertical)
+        HStack(alignment: .bottom, spacing: Theme.space2) {
+            TextField("Ask Qwen", text: $draft, axis: .vertical)
+                .font(Theme.body)
                 .lineLimit(1...8)
                 .textFieldStyle(.plain)
+                .foregroundStyle(Theme.text)
                 .focused(focused)
-                .padding(.leading, 16)
-                .padding(.vertical, 13)
+                .padding(.leading, Theme.space4)
+                .padding(.vertical, 12)
 
             Button {
                 if isStreaming { onStop() } else { onSend() }
             } label: {
                 Image(systemName: isStreaming ? "stop.fill" : "arrow.up")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
+                    .font(.system(size: 16, weight: .bold))
+                    .contentTransition(.symbolEffect(.replace))
+                    .foregroundStyle(canSend || isStreaming ? Color.onAccent(accentHex) : Theme.textFaint)
+                    .frame(width: 40, height: 40)
                     .background(
-                        Circle().fill(canSend || isStreaming ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.secondary.opacity(0.35)))
+                        RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                            .fill(canSend || isStreaming ? AnyShapeStyle(.tint) : AnyShapeStyle(Theme.raised))
                     )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(PressStyle())
             .disabled(!canSend && !isStreaming)
-            .padding(6)
+            .padding(Theme.space1)
             .accessibilityLabel(isStreaming ? "Stop" : "Send")
-            .animation(.easeOut(duration: 0.15), value: canSend)
+            .animation(Theme.press, value: canSend)
         }
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Theme.border, lineWidth: 1))
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 8)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radiusField, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusField, style: .continuous)
+                .stroke(Theme.border, lineWidth: 1)
+        )
+        .padding(.horizontal, Theme.space3)
+        .padding(.top, Theme.space2)
+        .padding(.bottom, Theme.space2)
         .background(Theme.background.ignoresSafeArea(edges: .bottom))
     }
 }

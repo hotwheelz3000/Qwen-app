@@ -103,6 +103,21 @@ enum LlamaClient {
         }
     }
 
+    /// The loaded model's file name, from /v1/models.
+    static func modelID(away: Bool) async -> String? {
+        struct Response: Decodable {
+            struct Model: Decodable { let id: String }
+            let data: [Model]?
+        }
+        guard let url = ServerSettings.endpoint("/v1/models", away: away) else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 5)
+        authorize(&request)
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              let decoded = try? JSONDecoder().decode(Response.self, from: data)
+        else { return nil }
+        return decoded.data?.first?.id
+    }
+
     static func authorize(_ request: inout URLRequest) {
         let key = ServerSettings.apiKey
         if !key.isEmpty {

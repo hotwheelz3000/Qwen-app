@@ -24,6 +24,8 @@ final class ChatStore {
     var usingAway = false
     /// Text handed in by a qwen:// link, for the composer to pick up.
     var pendingDraft: String?
+    /// The loaded model's file name on the Mac, e.g. "Qwen3-4B-Instruct-2507-Q4_K_M.gguf".
+    var modelID: String?
     /// What the reply being made is doing ("Searching the web…"), shown with the thinking dots.
     var activity: String?
 
@@ -47,6 +49,22 @@ final class ChatStore {
 
     var sorted: [Conversation] {
         conversations.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    /// "QWEN3 4B" from the model's file name, for the readouts.
+    var modelLabel: String {
+        guard let id = modelID else { return "QWEN" }
+        let name = id.replacingOccurrences(of: ".gguf", with: "")
+        let parts = name.split(separator: "-").prefix(2)
+        return parts.joined(separator: " ").uppercased()
+    }
+
+    /// Which way the app reaches the Mac, or why it can't.
+    var routeLabel: String {
+        switch status {
+        case .online: usingAway ? "TAILSCALE" : "HOME WI-FI"
+        default: status.label.uppercased()
+        }
     }
 
     func conversation(_ id: UUID) -> Conversation? {
@@ -88,6 +106,9 @@ final class ChatStore {
         }
         usingAway = away
         control = helperState
+        if serverStatus == .online, modelID == nil {
+            modelID = await LlamaClient.modelID(away: away)
+        }
         if let helperState, serverStatus == .offline {
             status = helperState.running ? .starting : .stopped
         } else {

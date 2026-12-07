@@ -9,7 +9,7 @@ struct SettingsView: View {
     @AppStorage(ServerSettings.apiKeyKey) private var apiKey = ""
     @AppStorage(ServerSettings.systemPromptKey) private var systemPrompt = ""
     @AppStorage(Theme.accentKey) private var accentHex = Theme.defaultAccent
-    @AppStorage(Theme.appearanceKey) private var appearance = Appearance.system
+    @AppStorage(Theme.appearanceKey) private var appearance = Appearance.dark
     @AppStorage(WebSearch.autoKey) private var searchAuto = true
     @AppStorage(WebSearch.providerKey) private var searchProvider = SearchProvider.tavily
     @AppStorage(WebSearch.tavilyKeyKey) private var tavilyKey = ""
@@ -108,7 +108,7 @@ struct SettingsView: View {
 
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Accent color")
-                        HStack(spacing: 12) {
+                        HStack(spacing: 0) {
                             ForEach(Theme.presets) { preset in
                                 swatch(preset)
                             }
@@ -169,12 +169,16 @@ struct SettingsView: View {
                     if selected {
                         Image(systemName: "checkmark")
                             .font(.caption.weight(.bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(Color.onAccent(preset.hex))
+                            .transition(.scale(scale: 0.6).combined(with: .opacity))
                     }
                 }
-                .overlay(Circle().stroke(Color.primary.opacity(selected ? 0.5 : 0), lineWidth: 2).padding(-4))
+                .overlay(Circle().stroke(Theme.text.opacity(selected ? 0.6 : 0), lineWidth: 2).padding(-4))
+                .frame(width: Theme.controlSize, height: Theme.controlSize)
+                .contentShape(Circle())
+                .animation(Theme.press, value: selected)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PressStyle())
         .accessibilityLabel(preset.name + (selected ? ", selected" : ""))
     }
 

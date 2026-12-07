@@ -109,6 +109,8 @@ struct MarkdownView: View {
                 blockView(block)
             }
         }
+        .font(Theme.body)
+        .foregroundStyle(Theme.text)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -117,17 +119,16 @@ struct MarkdownView: View {
         switch block {
         case let .paragraph(text):
             Text(Self.inline(text))
-                .lineSpacing(4)
+                .lineSpacing(5)
         case let .heading(level, text):
             Text(Self.inline(text))
-                .font(level <= 2 ? .title3.weight(.semibold) : .headline)
-                .fontDesign(.serif)
-                .padding(.top, 4)
+                .font(level <= 2 ? Font.system(size: 20, weight: .bold).width(.expanded) : Theme.title)
+                .padding(.top, Theme.space1)
         case let .bullets(items):
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text("•").foregroundStyle(.tint)
+                        Text("•").foregroundStyle(Theme.textFaint)
                         Text(Self.inline(item)).lineSpacing(3)
                     }
                 }
@@ -136,9 +137,9 @@ struct MarkdownView: View {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text("\(index + 1).")
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                        Text(String(format: "%02d", index + 1))
+                            .font(Theme.data)
+                            .foregroundStyle(Theme.textFaint)
                         Text(Self.inline(item)).lineSpacing(3)
                     }
                 }
@@ -150,7 +151,7 @@ struct MarkdownView: View {
                     .frame(width: 3)
                 Text(Self.inline(text))
                     .italic()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Theme.textMuted)
             }
             .fixedSize(horizontal: false, vertical: true)
         case let .code(language: language, body: codeText):
@@ -174,8 +175,8 @@ struct CodeBlock: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(language.isEmpty ? "code" : language)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .font(Theme.data)
+                    .foregroundStyle(Theme.textFaint)
                 Spacer()
                 Button {
                     #if canImport(UIKit)
@@ -187,22 +188,27 @@ struct CodeBlock: View {
                         .font(.caption)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.textFaint)
+                .frame(minHeight: Theme.controlSize)
+                .contentShape(Rectangle())
                 .sensoryFeedback(.success, trigger: copied)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, Theme.space3)
 
             Divider().overlay(Theme.border)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(code)
-                    .font(.system(.callout, design: .monospaced))
+                    .font(.system(size: 14, design: .monospaced))
+                    .foregroundStyle(Theme.text)
                     .textSelection(.enabled)
-                    .padding(12)
+                    .padding(Theme.space3)
             }
         }
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.border, lineWidth: 1))
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                .stroke(Theme.border, lineWidth: 1)
+        )
     }
 }
