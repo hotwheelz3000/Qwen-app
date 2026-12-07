@@ -1,7 +1,8 @@
 import Foundation
 
 /// Picks the model for each reply: the fast 4B for short, simple messages; the smart 9B for
-/// anything built from web results, longer asks, explanations, writing, code and long chats.
+/// longer asks, explanations, writing, code and long chats. Answers read off the web (lookups,
+/// recipes, steps) go to the 4B: it only has to restate what the results say.
 enum ModelRouter {
     private static let smartPhrases = [
         "explain", "why ", "how does", "how do", "how can", "how to", "compare", "difference", "versus", " vs",
@@ -14,13 +15,17 @@ enum ModelRouter {
     /// a named website), which is long reading and goes to the 9B. Simple lookups (scores, dates,
     /// who won) go to the 4B even with search results, so they come back in seconds.
     static func tier(for history: [ChatMessage], searched: Bool, pageText: Bool = false) -> ModelTier {
-        if pageText { return .smart }
+        // Copying a recipe or steps out of a page is easy work, and the 4B writes ~2.5x faster.
+        if pageText { return .fast }
         guard let last = history.last(where: { $0.role == .user })?.content.lowercased() else { return .smart }
-        if smartPhrases.contains(where: { last.contains($0) }) { return .smart }
         if searched {
+            let reading = ["recipe", "steps", "list", "how to"]
+            let phrases = smartPhrases.filter { !reading.contains($0) }
+            if phrases.contains(where: { last.contains($0) }) { return .smart }
             let words = last.split(whereSeparator: \.isWhitespace).count
             return words <= 14 ? .fast : .smart
         }
+        if smartPhrases.contains(where: { last.contains($0) }) { return .smart }
         if last.count > 160 || history.count > 8 { return .smart }
         return .fast
     }

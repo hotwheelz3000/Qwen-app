@@ -88,7 +88,12 @@ enum WebSearch {
     /// with reliable sources up and social posts down, newest first.
     static func search(question: String, away: Bool) async throws -> SearchOutcome {
         let site = SearchDecision.site(in: question)
-        var query = await LlamaClient.searchQuery(for: question, away: away) ?? freshQuery(question)
+        // A short, plain question is already a good query: skip the model's rewrite (saves 3-5 s).
+        let words = question.split(whereSeparator: \.isWhitespace).count
+        let plain = words <= 8 && !question.contains("Follow-up:")
+        var query = plain
+            ? freshQuery(question)
+            : await LlamaClient.searchQuery(for: question, away: away) ?? freshQuery(question)
         if let site {
             // The site goes in as a filter, so keep it out of the words.
             query = query.replacingOccurrences(of: site, with: "", options: .caseInsensitive)
@@ -377,6 +382,37 @@ enum WebSearch {
         return data
     }
 
+    /// Page text without links, images, menus and other short scraps, starting near the
+    /// ingredients or steps when the page has them, cut to about 3,000 characters.
+    static func cleanPage(_ text: String) -> String {
+        var page = text
+        for (pattern, replacement) in [
+            (#"!\[[^\]]*\]\([^)]*\)"#, ""),          // images
+            (#"\[([^\]]*)\]\([^)]*\)"#, "$1"),         // links -> their text
+            (#"https?://\S+"#, ""),                    // bare URLs
+            (#"<[^>]+>"#, ""),                          // stray HTML
+        ] {
+            page = page.replacingOccurrences(of: pattern, with: replacement, options: .regularExpression)
+        }
+        let lines = page.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { line in
+                guard !line.isEmpty else { return false }
+                // Menu items and buttons are a word or two; keep short lines that look like
+                // ingredients or numbered steps (they have a digit or start a list).
+                let words = line.split(separator: " ").count
+                return words >= 4 || line.rangeOfCharacter(from: .decimalDigits) != nil || line.hasPrefix("#")
+            }
+        var joined = lines.joined(separator: "\n")
+        if let start = joined.range(of: "ingredient", options: .caseInsensitive)
+            ?? joined.range(of: "instructions", options: .caseInsensitive)
+            ?? joined.range(of: "step 1", options: .caseInsensitive) {
+            let back = joined.index(start.lowerBound, offsetBy: -200, limitedBy: joined.startIndex) ?? joined.startIndex
+            joined = String(joined[back...])
+        }
+        return String(joined.prefix(3000))
+    }
+
     /// The block put in front of the user's question when a search ran.
     static func context(for results: [SearchResult], summary: String?) -> String {
         var lines = [
@@ -389,14 +425,16 @@ enum WebSearch {
         }
         lines.append("Results are listed newest first, with social posts and forums last.")
         lines.append("")
-        for (index, result) in results.prefix(6).enumerated() {
+        // Fewer, shorter results read faster. When pages were fetched, only the best one is sent
+        // in full (cleaned of links, images and menus); the rest stay as short snippets.
+        let pageIndex = results.prefix(4).firstIndex { ($0.content?.count ?? 0) > 400 }
+        for (index, result) in results.prefix(4).enumerated() {
             let date = result.date.map { " (published \($0))" } ?? ""
             lines.append("[\(index + 1)] \(result.title)\(date)")
-            // Full page text for the top two results when it was fetched (a named website); else the snippet.
-            if index < 2, let content = result.content, !content.isEmpty {
-                lines.append(String(content.prefix(5000)))
+            if index == pageIndex, let content = result.content {
+                lines.append(cleanPage(content))
             } else {
-                lines.append(String(result.snippet.prefix(600)))
+                lines.append(String(result.snippet.prefix(400)))
             }
             lines.append("")
         }
