@@ -51,7 +51,7 @@ struct SettingsView: View {
                         }
                     }
                     if store.control != nil {
-                        HStack(spacing: 10) {
+                        HStack(spacing: Theme.space2) {
                             controlButton("Start", systemImage: "play.fill", action: .start)
                                 .disabled(store.control?.running == true)
                             controlButton("Stop", systemImage: "stop.fill", action: .stop)
@@ -186,11 +186,10 @@ struct SettingsView: View {
         Button {
             Task { await store.controlServer(action) }
         } label: {
-            Label(title, systemImage: systemImage)
-                .font(.subheadline.weight(.medium))
-                .frame(maxWidth: .infinity)
+            ControlTile(title: title, systemImage: systemImage)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(PressStyle(scale: 0.95))
+        .accessibilityLabel(title + " server")
     }
 
     private func plainField(_ prompt: String, text: Binding<String>) -> some View {
@@ -208,5 +207,36 @@ struct SettingsView: View {
             await store.refreshStatus()
             checking = false
         }
+    }
+}
+
+/// One Start / Stop / Restart tile: icon over a one-line label, so it never wraps at large text sizes.
+private struct ControlTile: View {
+    let title: String
+    let systemImage: String
+
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        VStack(spacing: Theme.space1) {
+            Image(systemName: systemImage)
+                .font(.system(size: 17, weight: .semibold))
+            Text(title)
+                .font(Theme.label)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+        }
+        .foregroundStyle(isEnabled ? Theme.text : Theme.textFaint)
+        .frame(maxWidth: .infinity, minHeight: 56)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                .fill(isEnabled ? Theme.raised : Theme.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusControl, style: .continuous)
+                .stroke(Theme.border, lineWidth: 1)
+        )
+        .opacity(isEnabled ? 1 : 0.6)
+        .animation(Theme.enter, value: isEnabled)
     }
 }
