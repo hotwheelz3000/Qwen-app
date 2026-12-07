@@ -137,9 +137,13 @@ enum LlamaClient {
             "Answer directly: lead with the answer, keep it short, no preamble, no closing notes or caveats unless they matter. Add detail only when asked.",
         ]
         if !ServerSettings.systemPrompt.isEmpty { system.append(ServerSettings.systemPrompt) }
-        if let searchContext { system.append(searchContext) }
         var messages: [RequestBody.Message] = [.init(role: "system", content: system.joined(separator: "\n\n"))]
         messages += history.map { .init(role: $0.role.rawValue, content: $0.content) }
+        // Search results go right in front of the latest question, where a small model weighs them most.
+        if let searchContext, let last = messages.indices.last, messages[last].role == "user" {
+            let question = messages[last].content
+            messages[last] = .init(role: "user", content: "\(searchContext)\n\nQuestion: \(question)")
+        }
 
         var request = URLRequest(url: url, timeoutInterval: 600)
         request.httpMethod = "POST"

@@ -14,6 +14,8 @@ struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     var stats: ReplyStats?
     /// Web results the reply was based on, listed under it.
     var sources: [SearchResult]?
+    /// The search provider's own short answer, kept so a resumed reply can reuse it.
+    var searchSummary: String?
     /// Why web search didn't run or failed, shown under the reply.
     var searchNote: String?
     /// The app was sent to the background and the reply was cut off; it resumes when the app is back.

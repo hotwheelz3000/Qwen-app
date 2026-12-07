@@ -176,12 +176,12 @@ final class ChatStore {
         guard streamingID == nil, let index = index(of: id),
               let last = conversations[index].messages.last, last.role == .assistant, last.interrupted == true
         else { return }
-        let sources = last.sources
+        let reuse = last.sources.map { SearchOutcome(results: $0, summary: last.searchSummary) }
         conversations[index].messages.removeLast()
-        startReply(at: index, reuseSources: sources)
+        startReply(at: index, reuseSources: reuse)
     }
 
-    private func startReply(at index: Int, reuseSources: [SearchResult]? = nil) {
+    private func startReply(at index: Int, reuseSources: SearchOutcome? = nil) {
         let id = conversations[index].id
         let history = conversations[index].messages.filter { !$0.isError && !$0.content.isEmpty }
         let reply = ChatMessage(role: .assistant, content: "")
@@ -256,7 +256,7 @@ final class ChatStore {
     }
 
     private func stream(
-        history: [ChatMessage], conversationID: UUID, replyID: UUID, reuseSources: [SearchResult]?
+        history: [ChatMessage], conversationID: UUID, replyID: UUID, reuseSources: SearchOutcome?
     ) async {
         let started = Date()
         var firstToken: Date?
@@ -275,13 +275,16 @@ final class ChatStore {
                 break
             }
             var searchContext: String?
-            var sources = reuseSources
+            var sources = reuseSources?.results
+            var summary = reuseSources?.summary
             if sources == nil, WebSearch.autoEnabled, let query = history.last(where: { $0.role == .user })?.content {
                 activity = "Thinking…"
                 if await SearchDecision.needsSearch(query, away: usingAway) {
                     activity = "Searching the web…"
                     do {
-                        sources = try await WebSearch.search(query)
+                        let outcome = try await WebSearch.search(query)
+                        sources = outcome.results
+                        summary = outcome.summary
                         if sources?.isEmpty == true {
                             setSearch(note: "No web results found.", sources: nil, replyID: replyID, in: conversationID)
                         }
@@ -292,8 +295,9 @@ final class ChatStore {
                 try Task.checkCancellation()
             }
             if let sources, !sources.isEmpty {
-                searchContext = WebSearch.context(for: sources)
+                searchContext = WebSearch.context(for: sources, summary: summary)
                 setSearch(note: nil, sources: sources, replyID: replyID, in: conversationID)
+                setSummary(summary, replyID: replyID, in: conversationID)
                 activity = "Reading results…"
             } else {
                 activity = nil
@@ -394,6 +398,13 @@ final class ChatStore {
         else { return }
         conversations[index].messages[messageIndex].sources = sources
         conversations[index].messages[messageIndex].searchNote = note
+    }
+
+    private func setSummary(_ summary: String?, replyID: UUID, in conversationID: UUID) {
+        guard let index = index(of: conversationID),
+              let messageIndex = conversations[index].messages.firstIndex(where: { $0.id == replyID })
+        else { return }
+        conversations[index].messages[messageIndex].searchSummary = summary
     }
 
     private func setStats(_ stats: ReplyStats?, replyID: UUID, in conversationID: UUID) {

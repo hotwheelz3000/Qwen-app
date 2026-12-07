@@ -27,6 +27,12 @@ enum SearchProvider: String, CaseIterable, Identifiable {
     }
 }
 
+/// What a search gives back: the results, plus Tavily's own short answer when it has one.
+struct SearchOutcome: Sendable {
+    var results: [SearchResult]
+    var summary: String?
+}
+
 /// One web result handed to the model and listed under the reply.
 struct SearchResult: Codable, Hashable, Sendable {
     var title: String
@@ -73,7 +79,7 @@ enum WebSearch {
 
     /// Searches with the chosen provider; if that fails (out of searches, bad key) and the other
     /// provider has a key, tries that one.
-    static func search(_ query: String) async throws -> [SearchResult] {
+    static func search(_ query: String) async throws -> SearchOutcome {
         let first = provider
         let second: SearchProvider = first == .tavily ? .you : .tavily
         do {
@@ -84,22 +90,24 @@ enum WebSearch {
         }
     }
 
-    private static func search(_ query: String, with provider: SearchProvider) async throws -> [SearchResult] {
+    private static func search(_ query: String, with provider: SearchProvider) async throws -> SearchOutcome {
         let key = key(for: provider)
         guard !key.isEmpty else { throw WebSearchError.noKey(provider) }
-        let trimmed = String(query.prefix(380))
+        let trimmed = String(freshQuery(query).prefix(380))
         switch provider {
         case .tavily: return try await tavily(trimmed, key: key)
-        case .you: return try await you(trimmed, key: key)
+        case .you: return SearchOutcome(results: try await you(trimmed, key: key), summary: nil)
         }
     }
 
     // POST https://api.tavily.com/search
-    private static func tavily(_ query: String, key: String) async throws -> [SearchResult] {
+    private static func tavily(_ query: String, key: String) async throws -> SearchOutcome {
         struct Body: Encodable {
             let query: String
             var max_results = 5
             var search_depth = "basic"
+            var include_answer = "basic"
+            var include_published_date = true
         }
         struct Response: Decodable {
             struct Item: Decodable {
@@ -110,9 +118,10 @@ enum WebSearch {
             }
 
             let results: [Item]?
+            let answer: String?
         }
 
-        guard let url = URL(string: "https://api.tavily.com/search") else { return [] }
+        guard let url = URL(string: "https://api.tavily.com/search") else { return SearchOutcome(results: []) }
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -120,13 +129,23 @@ enum WebSearch {
         request.httpBody = try JSONEncoder().encode(Body(query: query))
         let data = try await send(request)
         let response = try JSONDecoder().decode(Response.self, from: data)
-        return (response.results ?? []).compactMap { item in
+        let results: [SearchResult] = (response.results ?? []).compactMap { item in
             guard let link = item.url else { return nil }
             return SearchResult(
                 title: item.title ?? link, url: link,
                 snippet: item.content ?? "", date: item.published_date
             )
         }
+        let summary = response.answer?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return SearchOutcome(results: results, summary: summary?.isEmpty == false ? summary : nil)
+    }
+
+    /// Searches lean on what's newest: a question with no year gets "as of <month year>" added.
+    static func freshQuery(_ query: String) -> String {
+        let hasYear = query.range(of: #"\b(19|20)\d{2}\b"#, options: .regularExpression) != nil
+        guard !hasYear else { return query }
+        let now = Date().formatted(.dateTime.month(.wide).year())
+        return "\(query) (as of \(now))"
     }
 
     // POST https://ydc-index.io/v1/search
@@ -176,20 +195,24 @@ enum WebSearch {
         return data
     }
 
-    /// The system text that puts today's date and the results in front of the model.
-    static func context(for results: [SearchResult]) -> String {
+    /// The block put in front of the user's question when a search ran.
+    static func context(for results: [SearchResult], summary: String?) -> String {
         var lines = [
-            "Web search results for the user's latest message are below. Answer from them, preferring the newest.",
-            "Give only the answer, in one to three sentences. No citation markers, no notes about sources, dates or seasons unless asked.",
-            "If the results don't answer the question, say so in one sentence instead of guessing.",
+            "Web search results (they are newer than your training data: trust them over what you remember):",
             "",
         ]
-        for (index, result) in results.enumerated() {
-            let date = result.date.map { " (\($0))" } ?? ""
-            lines.append("[\(index + 1)] \(result.title)\(date) — \(result.url)")
-            lines.append(String(result.snippet.prefix(900)))
+        if let summary {
+            lines.append("Search summary: \(summary)")
             lines.append("")
         }
+        for (index, result) in results.enumerated() {
+            let date = result.date.map { " (\($0))" } ?? ""
+            lines.append("[\(index + 1)] \(result.title)\(date)")
+            lines.append(String(result.snippet.prefix(700)))
+            lines.append("")
+        }
+        lines.append("Answer the question below from these results, in one to three sentences.")
+        lines.append("No citation markers and no notes about sources. If they don't answer it, say so in one sentence.")
         return lines.joined(separator: "\n")
     }
 }

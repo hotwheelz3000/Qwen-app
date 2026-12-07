@@ -1,1 +1,1 @@
-Plainer answers: Qwen now gives just the answer, short, without notes or citation markers. Sources moved into a small "5 sources" pill under the reply; tap it to see them. Also: the greeting is centred, and the model readout shows only the model name.
+Better web answers: searches now ask for the latest results (the current month and year are added when your question has no year), Tavily's own short answer is included, and the results go right in front of your question with an instruction to trust them over the model's older knowledge.
