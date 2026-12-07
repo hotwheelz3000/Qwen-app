@@ -302,7 +302,7 @@ final class ChatStore {
             var searchContext: String?
             var sources = reuseSources?.results
             var summary = reuseSources?.summary
-            if sources == nil, WebSearch.autoEnabled, let query = history.last(where: { $0.role == .user })?.content {
+            if sources == nil, WebSearch.autoEnabled, let query = SearchDecision.searchQuestion(from: history) {
                 activity = "Thinking…"
                 if await SearchDecision.needsSearch(query, away: usingAway) {
                     activity = "Searching the web…"

@@ -41,6 +41,25 @@ enum SearchDecision {
         "website", "web site", "find me", "link to",
     ]
 
+    /// Words that start a follow-up which only makes sense with the message before it.
+    private static let followUpStarts = [
+        "what about", "how about", "and ", "also", "more", "from the", "from ", "on the web", "search",
+        "look it up", "same", "that", "this", "it ", "them", "those", "why", "really", "source", "where",
+    ]
+
+    /// What to search for: the latest message, joined with the one before it when the latest is a short
+    /// follow-up ("from the web", "what about tomorrow") that can't stand on its own.
+    static func searchQuestion(from history: [ChatMessage]) -> String? {
+        let asks = history.filter { $0.role == .user }.map(\.content)
+        guard let last = asks.last else { return nil }
+        guard asks.count >= 2 else { return last }
+        let lower = last.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let words = lower.split(whereSeparator: \.isWhitespace).count
+        let isFollowUp = words <= 4 || (words <= 10 && followUpStarts.contains { lower.hasPrefix($0) })
+        guard isFollowUp else { return last }
+        return "\(asks[asks.count - 2])\nFollow-up: \(last)"
+    }
+
     /// The website named in a message ("recipe.com", "from recipe .com", "on espn.com"), if any.
     static func site(in text: String) -> String? {
         let lower = text.lowercased().replacingOccurrences(of: #"\s+\.\s*"#, with: ".", options: .regularExpression)

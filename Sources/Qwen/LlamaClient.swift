@@ -169,9 +169,10 @@ enum LlamaClient {
         let system = """
         Today is \(today). Rewrite the user's message as a web search query: 2 to 6 specific keywords, \
         typos fixed, no question words or filler. If it asks about something recent, the latest or \
-        current state of something, add the year it most likely refers to. Reply with only the query.
+        current state of something, add the year it most likely refers to. If the message has a "Follow-up:" line, \
+        search for what the follow-up asks about the earlier message. Reply with only the query.
         """
-        guard var query = await complete(system: system, user: String(question.prefix(400)), maxTokens: 24, away: away)
+        guard var query = await complete(system: system, user: String(question.suffix(600)), maxTokens: 24, away: away)
         else { return nil }
         query = query.components(separatedBy: .newlines).first ?? query
         query = query.trimmingCharacters(in: CharacterSet(charactersIn: " \"'`.").union(.whitespaces))
