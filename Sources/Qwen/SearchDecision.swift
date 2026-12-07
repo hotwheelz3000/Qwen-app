@@ -17,10 +17,10 @@ enum SearchDecision {
     ]
 
     /// Asks that rarely need the web.
+    /// Only pure writing and wording jobs; everything else that's unclear goes to the model check.
     private static let offlineStarts = [
-        "write", "rewrite", "explain", "summarize", "translate", "fix", "help me write", "make a",
-        "give me a recipe", "recipe", "poem", "story", "code", "draft", "brainstorm", "what is a",
-        "what does", "how do i", "how to", "define", "calculate",
+        "write", "rewrite", "summarize", "translate", "fix", "help me write", "poem", "story",
+        "draft", "brainstorm", "calculate", "proofread", "reword",
     ]
 
     /// Words that mean "right now": these searches use the news feed.
@@ -35,9 +35,26 @@ enum SearchDecision {
         return !words.isDisjoint(with: breakingWords) || lower.contains("this week") || lower.contains("right now")
     }
 
+    /// Phrases that ask for a search outright.
+    private static let searchPhrases = [
+        "search", "look up", "lookup", "google", "online", "on the web", "from the web", "the internet",
+        "website", "web site", "find me", "link to",
+    ]
+
+    /// The website named in a message ("recipe.com", "from recipe .com", "on espn.com"), if any.
+    static func site(in text: String) -> String? {
+        let lower = text.lowercased().replacingOccurrences(of: #"\s+\.\s*"#, with: ".", options: .regularExpression)
+        let pattern = #"\b((?:[a-z0-9-]+\.)+(?:com|org|net|io|co|gov|edu|tv|dev|app|me|us|uk|ca|news|info|ai|fm))\b"#
+        guard let range = lower.range(of: pattern, options: .regularExpression) else { return nil }
+        var host = String(lower[range])
+        if host.hasPrefix("www.") { host.removeFirst(4) }
+        return host
+    }
+
     /// true / false when the words settle it; nil when it's unclear.
     static func fromKeywords(_ text: String) -> Bool? {
         let lower = text.lowercased()
+        if site(in: text) != nil || searchPhrases.contains(where: { lower.contains($0) }) { return true }
         let words = Set(lower.split { !$0.isLetter && !$0.isNumber }.map(String.init))
         if !words.isDisjoint(with: freshWords) { return true }
         if freshPhrases.contains(where: { lower.contains($0) }) { return true }
@@ -47,11 +64,16 @@ enum SearchDecision {
 
     static func needsSearch(_ text: String, away: Bool) async -> Bool {
         if let decided = fromKeywords(text) { return decided }
+        // Same rule Claude uses: search for anything about how things are now, or anything specific
+        // enough that memory could be wrong; skip only timeless knowledge. When in doubt, search.
         let system = """
-        You decide whether answering a message needs a web search for up-to-date facts: news, sports, \
-        prices, recent events, who currently holds a role, new releases, or anything that may have changed \
-        since 2024. Reply with only yes or no.
+        You decide whether answering a message needs a web search. Answer yes for: anything about the \
+        current state of the world (who holds a role, prices, scores, news, laws, what exists now, latest \
+        versions), specific products, people, places, businesses, websites, events, recipes or reviews, and \
+        anything you are not certain of. Answer no only for timeless knowledge (definitions, how something \
+        works, settled history, science, math) and for writing or chat. When in doubt, answer yes. \
+        Reply with only yes or no.
         """
-        return await LlamaClient.yesNo(system: system, user: String(text.prefix(600)), away: away) ?? false
+        return await LlamaClient.yesNo(system: system, user: String(text.prefix(600)), away: away) ?? true
     }
 }
