@@ -1,1 +1,1 @@
-First build of the app.
+First version: chat with the Qwen model running on your Mac (llama-mc) over home Wi-Fi. Streaming replies, saved chats, server status dot, and Settings for the address, key and an optional system prompt.
