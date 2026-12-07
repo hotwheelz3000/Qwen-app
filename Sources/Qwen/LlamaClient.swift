@@ -85,8 +85,8 @@ enum LlamaClient {
     }
 
     /// /v1/models needs the key, so it also tells a wrong key apart from a dead server.
-    static func status(away: Bool) async -> ServerStatus {
-        guard let url = ServerSettings.endpoint("/v1/models", away: away) else { return .offline }
+    static func status(away: Bool, tier: ModelTier = .smart) async -> ServerStatus {
+        guard let url = ServerSettings.endpoint("/v1/models", away: away, tier: tier) else { return .offline }
         var request = URLRequest(url: url, timeoutInterval: away ? 6 : 3)
         authorize(&request)
         do {
@@ -104,12 +104,12 @@ enum LlamaClient {
     }
 
     /// The loaded model's file name, from /v1/models.
-    static func modelID(away: Bool) async -> String? {
+    static func modelID(away: Bool, tier: ModelTier = .smart) async -> String? {
         struct Response: Decodable {
             struct Model: Decodable { let id: String }
             let data: [Model]?
         }
-        guard let url = ServerSettings.endpoint("/v1/models", away: away) else { return nil }
+        guard let url = ServerSettings.endpoint("/v1/models", away: away, tier: tier) else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 5)
         authorize(&request)
         guard let (data, _) = try? await URLSession.shared.data(for: request),
@@ -126,8 +126,10 @@ enum LlamaClient {
     }
 
     /// A streaming chat request with the system prompt (if any) in front of the history.
-    static func chatRequest(history: [ChatMessage], away: Bool, searchContext: String? = nil) throws -> URLRequest {
-        guard let url = ServerSettings.endpoint("/v1/chat/completions", away: away) else {
+    static func chatRequest(
+        history: [ChatMessage], away: Bool, tier: ModelTier = .smart, searchContext: String? = nil
+    ) throws -> URLRequest {
+        guard let url = ServerSettings.endpoint("/v1/chat/completions", away: away, tier: tier) else {
             throw LlamaError.noServer
         }
         // Today's date always goes first, so the model doesn't assume it's still its training year.
@@ -175,8 +177,17 @@ enum LlamaClient {
         return query.count >= 3 ? query : nil
     }
 
-    /// One short non-streaming reply at temperature 0.
+    /// One short non-streaming reply at temperature 0, from the fast model if it's up, else the smart one.
     static func complete(system: String, user: String, maxTokens: Int, away: Bool) async -> String? {
+        if let answer = await complete(system: system, user: user, maxTokens: maxTokens, away: away, tier: .fast) {
+            return answer
+        }
+        return await complete(system: system, user: user, maxTokens: maxTokens, away: away, tier: .smart)
+    }
+
+    private static func complete(
+        system: String, user: String, maxTokens: Int, away: Bool, tier: ModelTier
+    ) async -> String? {
         struct Body: Encodable {
             let messages: [RequestBody.Message]
             var model = "local"
@@ -191,8 +202,8 @@ enum LlamaClient {
             }
             let choices: [Choice]?
         }
-        guard let url = ServerSettings.endpoint("/v1/chat/completions", away: away) else { return nil }
-        var request = URLRequest(url: url, timeoutInterval: 25)
+        guard let url = ServerSettings.endpoint("/v1/chat/completions", away: away, tier: tier) else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: tier == .fast ? 15 : 25)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         authorize(&request)

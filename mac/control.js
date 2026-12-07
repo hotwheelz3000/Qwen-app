@@ -11,10 +11,11 @@ const crypto = require('crypto');
 const { execFile } = require('child_process');
 
 const PORT = Number(process.env.QWEN_CONTROL_PORT || 8081);
-const LABEL = 'com.hotwheelz3000.qwen-server';
+// The smart model's agent decides "running"; Start / Stop / Restart act on both models.
+const LABELS = ['com.hotwheelz3000.qwen-fast', 'com.hotwheelz3000.qwen-server'];
 const DOMAIN = `gui/${process.getuid()}`;
-const SERVICE = `${DOMAIN}/${LABEL}`;
-const PLIST = path.join(os.homedir(), 'Library', 'LaunchAgents', `${LABEL}.plist`);
+const MAIN = `${DOMAIN}/com.hotwheelz3000.qwen-server`;
+const plistFor = (label) => path.join(os.homedir(), 'Library', 'LaunchAgents', `${label}.plist`);
 const KEY_FILE = path.join(os.homedir(), 'models', 'key.txt');
 
 function readKey() {
@@ -41,8 +42,8 @@ function launchctl(args) {
   });
 }
 
-async function status() {
-  const result = await launchctl(['print', SERVICE]);
+async function statusOf(service) {
+  const result = await launchctl(['print', service]);
   if (!result.ok) return { loaded: false, running: false, pid: null };
   const state = /^\s*state = (\S+)/m.exec(result.output);
   const pid = /^\s*pid = (\d+)/m.exec(result.output);
@@ -53,26 +54,53 @@ async function status() {
   };
 }
 
-async function start() {
-  const current = await status();
-  if (!current.loaded) {
-    const boot = await launchctl(['bootstrap', DOMAIN, PLIST]);
-    if (!boot.ok) return boot;
+async function status() {
+  return statusOf(MAIN);
+}
+
+async function forEachAgent(step) {
+  const outputs = [];
+  let ok = true;
+  for (const label of LABELS) {
+    const plist = plistFor(label);
+    if (!fs.existsSync(plist)) continue;
+    const result = await step(`${DOMAIN}/${label}`, plist);
+    ok = ok && result.ok;
+    outputs.push(result.output);
   }
-  if (current.running) return { ok: true, output: 'already running' };
-  return launchctl(['kickstart', SERVICE]);
+  return { ok, output: outputs.filter(Boolean).join('; ') };
+}
+
+async function start() {
+  return forEachAgent(async (service, plist) => {
+    const current = await statusOf(service);
+    if (!current.loaded) {
+      const boot = await launchctl(['bootstrap', DOMAIN, plist]);
+      if (!boot.ok) return boot;
+    }
+    if (current.running) return { ok: true, output: '' };
+    return launchctl(['kickstart', service]);
+  });
 }
 
 async function stop() {
-  const current = await status();
-  if (!current.running) return { ok: true, output: 'not running' };
-  return launchctl(['kill', '15', SERVICE]);
+  return forEachAgent(async (service) => {
+    const current = await statusOf(service);
+    if (!current.running) return { ok: true, output: '' };
+    return launchctl(['kill', '15', service]);
+  });
 }
 
 async function restart() {
-  const current = await status();
-  if (!current.loaded || !current.running) return start();
-  return launchctl(['kickstart', '-k', SERVICE]);
+  return forEachAgent(async (service, plist) => {
+    const current = await statusOf(service);
+    if (!current.loaded) {
+      const boot = await launchctl(['bootstrap', DOMAIN, plist]);
+      if (!boot.ok) return boot;
+      return { ok: true, output: '' };
+    }
+    return launchctl(['kickstart', '-k', service]);
+  });
 }
 
 const actions = { '/start': start, '/stop': stop, '/restart': restart };

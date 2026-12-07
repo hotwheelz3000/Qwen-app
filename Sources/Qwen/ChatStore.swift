@@ -26,6 +26,9 @@ final class ChatStore {
     var pendingDraft: String?
     /// The loaded model's file name on the Mac, e.g. "Qwen3-4B-Instruct-2507-Q4_K_M.gguf".
     var modelID: String?
+    /// The fast model's file name (port 8082); nil when it isn't running.
+    var fastModelID: String?
+    var fastOnline = false
     /// What the reply being made is doing ("Searching the web…"), shown with the thinking dots.
     var activity: String?
 
@@ -53,6 +56,11 @@ final class ChatStore {
 
     /// "QWEN3 4B" from the model's file name, for the readouts.
     var modelLabel: String {
+        Self.label(for: modelID)
+    }
+
+    /// "QWEN3 4B" from a model file name or path.
+    static func label(for modelID: String?) -> String {
         guard let id = modelID else { return "QWEN" }
         // The id can be a full path on the Mac; keep only the file name.
         let file = id.split(separator: "/").last.map(String.init) ?? id
@@ -110,6 +118,10 @@ final class ChatStore {
         control = helperState
         if serverStatus == .online, modelID == nil {
             modelID = await LlamaClient.modelID(away: away)
+        }
+        fastOnline = await LlamaClient.status(away: away, tier: .fast) == .online
+        if fastOnline, fastModelID == nil {
+            fastModelID = await LlamaClient.modelID(away: away, tier: .fast)
         }
         if let helperState, serverStatus == .offline {
             status = helperState.running ? .starting : .stopped
@@ -177,7 +189,7 @@ final class ChatStore {
             conversations[index].messages.removeLast()
         }
         guard conversations[index].messages.last?.role == .user else { return }
-        startReply(at: index)
+        startReply(at: index, forceSmart: true)
     }
 
     /// Asks again after an interruption, reusing that reply's web results (no new search).
@@ -190,7 +202,7 @@ final class ChatStore {
         startReply(at: index, reuseSources: reuse)
     }
 
-    private func startReply(at index: Int, reuseSources: SearchOutcome? = nil) {
+    private func startReply(at index: Int, reuseSources: SearchOutcome? = nil, forceSmart: Bool = false) {
         let id = conversations[index].id
         let history = conversations[index].messages.filter { !$0.isError && !$0.content.isEmpty }
         let reply = ChatMessage(role: .assistant, content: "")
@@ -203,7 +215,10 @@ final class ChatStore {
         askNotificationPermissionOnce()
 
         streamTask = Task {
-            await self.stream(history: history, conversationID: id, replyID: reply.id, reuseSources: reuseSources)
+            await self.stream(
+                history: history, conversationID: id, replyID: reply.id,
+                reuseSources: reuseSources, forceSmart: forceSmart
+            )
         }
     }
 
@@ -265,7 +280,8 @@ final class ChatStore {
     }
 
     private func stream(
-        history: [ChatMessage], conversationID: UUID, replyID: UUID, reuseSources: SearchOutcome?
+        history: [ChatMessage], conversationID: UUID, replyID: UUID, reuseSources: SearchOutcome?,
+        forceSmart: Bool = false
     ) async {
         let started = Date()
         var firstToken: Date?
@@ -311,7 +327,13 @@ final class ChatStore {
             } else {
                 activity = nil
             }
-            let request = try LlamaClient.chatRequest(history: history, away: usingAway, searchContext: searchContext)
+            // Fast 4B for short, simple messages; smart 9B for the rest (and whenever the 4B is down).
+            var tier = forceSmart ? ModelTier.smart : ModelRouter.tier(for: history, searched: searchContext != nil)
+            if tier == .fast && !fastOnline { tier = .smart }
+            setModel(Self.label(for: tier == .fast ? fastModelID : modelID), replyID: replyID, in: conversationID)
+            let request = try LlamaClient.chatRequest(
+                history: history, away: usingAway, tier: tier, searchContext: searchContext
+            )
             let (bytes, response) = try await URLSession.shared.bytes(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode != 200 {
                 var body = ""
@@ -407,6 +429,13 @@ final class ChatStore {
         else { return }
         conversations[index].messages[messageIndex].sources = sources
         conversations[index].messages[messageIndex].searchNote = note
+    }
+
+    private func setModel(_ label: String, replyID: UUID, in conversationID: UUID) {
+        guard let index = index(of: conversationID),
+              let messageIndex = conversations[index].messages.firstIndex(where: { $0.id == replyID })
+        else { return }
+        conversations[index].messages[messageIndex].model = label
     }
 
     private func setSummary(_ summary: String?, replyID: UUID, in conversationID: UUID) {

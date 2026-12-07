@@ -1,7 +1,8 @@
 #!/bin/sh
-# Installs two LaunchAgents for the Qwen app:
-#   com.hotwheelz3000.qwen-server   the llama server (starts at login; the app can start/stop it)
-#   com.hotwheelz3000.qwen-control  a small helper on port 8081 the app talks to
+# Installs three LaunchAgents for the Qwen app:
+#   com.hotwheelz3000.qwen-server   the smart model (Qwen3.5 9B) on port 8080
+#   com.hotwheelz3000.qwen-fast     the fast model (Qwen3 4B) on port 8082
+#   com.hotwheelz3000.qwen-control  a small helper on port 8081 the app uses to start/stop both
 # Files go in ~/.qwen-app; logs in ~/Library/Logs/qwen-*.log. Undo with mac/uninstall.sh.
 set -eu
 
@@ -14,6 +15,7 @@ LOGS="$HOME/Library/Logs"
 DOMAIN="gui/$(id -u)"
 SERVER=com.hotwheelz3000.qwen-server
 CONTROL=com.hotwheelz3000.qwen-control
+FAST=com.hotwheelz3000.qwen-fast
 
 [ -x "$HOME/.local/bin/llama-server-mc" ] || fail "llama-mc isn't installed at ~/.local/bin/llama-server-mc."
 [ -f "$HOME/models/key.txt" ] || fail "Missing ~/models/key.txt (the server key)."
@@ -26,8 +28,9 @@ fi
 
 mkdir -p "$DIR" "$AGENTS" "$LOGS"
 curl -fsSL "$REPO/start-server.sh" -o "$DIR/start-server.sh"
+curl -fsSL "$REPO/start-fast.sh" -o "$DIR/start-fast.sh"
 curl -fsSL "$REPO/control.js" -o "$DIR/control.js"
-chmod 755 "$DIR/start-server.sh"
+chmod 755 "$DIR/start-server.sh" "$DIR/start-fast.sh"
 
 cat > "$AGENTS/$SERVER.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -41,6 +44,22 @@ cat > "$AGENTS/$SERVER.plist" <<PLIST
     <key>KeepAlive</key><false/>
     <key>StandardOutPath</key><string>$LOGS/qwen-server.log</string>
     <key>StandardErrorPath</key><string>$LOGS/qwen-server.log</string>
+</dict>
+</plist>
+PLIST
+
+cat > "$AGENTS/$FAST.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>$FAST</string>
+    <key>ProgramArguments</key>
+    <array><string>/bin/sh</string><string>$DIR/start-fast.sh</string></array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><false/>
+    <key>StandardOutPath</key><string>$LOGS/qwen-fast.log</string>
+    <key>StandardErrorPath</key><string>$LOGS/qwen-fast.log</string>
 </dict>
 </plist>
 PLIST
@@ -61,10 +80,11 @@ cat > "$AGENTS/$CONTROL.plist" <<PLIST
 </plist>
 PLIST
 
-for label in $SERVER $CONTROL; do
+for label in $FAST $SERVER $CONTROL; do
     launchctl bootout "$DOMAIN/$label" 2>/dev/null || true
     launchctl bootstrap "$DOMAIN" "$AGENTS/$label.plist"
 done
 
-echo "Installed. The server is starting now and will start by itself at every login."
-echo "Control helper: port 8081. Logs: ~/Library/Logs/qwen-server.log and qwen-control.log"
+echo "Installed. Both models are starting now (the 9B about 15 seconds after the 4B) and start by themselves at every login."
+echo "Smart 9B: port 8080. Fast 4B: port 8082. Helper: port 8081."
+echo "Logs: ~/Library/Logs/qwen-server.log, qwen-fast.log, qwen-control.log"

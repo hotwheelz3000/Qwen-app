@@ -9,6 +9,7 @@ An iPhone chat app for the local model running on my iMac with [llama-mc](https:
 - Replies show formatted: headings, lists, quotes and code blocks (with a Copy button). Under each reply: copy, and retry on the last one.
 - Web search, automatic: a keyword check (and, when unclear, a quick yes/no from the model) decides whether a message needs current info; if so the app searches Tavily (or You.com; whichever fails or runs out, the other takes over) and gives Qwen the top 5 results. Replies cite them as [1], [2] with the sources listed under them. Off switch in Settings. Today's date is always sent, so the model doesn't assume its training year.
 - Leaving the app: it asks iOS for extra time to finish the reply. If the reply is cut off anyway, it's marked and asked again when you come back (reusing the same search results), and a finished reply in the background shows a "Qwen replied" notification.
+- Two models, picked per reply: short, simple messages go to the fast 4B; web-search answers, longer asks, explanations, writing, code and long chats go to the smart 9B (also used whenever the 4B isn't running). Retry always uses the 9B. Each reply's readout names its model.
 - Saves chats on the phone (Documents/conversations.json). The chat list has search (titles and messages); long-press a chat to rename or delete it.
 - Under each reply: speed (tokens per second, tokens, total time), from the server's timings.
 - Away from home: set the Mac's Tailscale address in Settings. The app tries the home address first and switches to Tailscale when it doesn't answer ("Connected · Tailscale").
@@ -24,8 +25,10 @@ Install the server and the control helper as LaunchAgents (once). Stop any serve
 curl -fsSL https://raw.githubusercontent.com/hotwheelz3000/Qwen-app/main/mac/install.sh | sh
 ```
 
-- `com.hotwheelz3000.qwen-server` runs `~/.qwen-app/start-server.sh` (llama-server-mc with the Qwen3 4B model on port 8080). It starts at login; edit the model or flags in that script.
-- `com.hotwheelz3000.qwen-control` runs `~/.qwen-app/control.js` with Node on port 8081. The app uses it for Start / Stop / Restart (Settings, and a Start button on the home screen when the server is stopped). It needs the same key as the server and can only run those three launchctl commands.
+- `com.hotwheelz3000.qwen-server` runs `~/.qwen-app/start-server.sh`: the smart model, Qwen3.5 9B (thinking off), on port 8080.
+- `com.hotwheelz3000.qwen-fast` runs `~/.qwen-app/start-fast.sh`: the fast model, Qwen3 4B, fully on the GPU, on port 8082.
+- Both start at login (the 9B 15 seconds after the 4B, so the 4B gets the GPU). Edit models or flags in those scripts.
+- `com.hotwheelz3000.qwen-control` runs `~/.qwen-app/control.js` with Node on port 8081. The app uses it for Start / Stop / Restart (both models) (Settings, and a Start button on the home screen when the server is stopped). It needs the same key as the server and can only run those three launchctl commands.
 - Logs: `~/Library/Logs/qwen-server.log`, `~/Library/Logs/qwen-control.log`.
 - Remove both: `curl -fsSL https://raw.githubusercontent.com/hotwheelz3000/Qwen-app/main/mac/uninstall.sh | sh`
 
@@ -33,7 +36,7 @@ The app uses plain `http` on the home network, allowed by `NSAllowsLocalNetworki
 
 ## Files
 
-- `Sources/Qwen/`: `QwenApp.swift` (entry, colors), `ContentView.swift` (top bar), `ChatView.swift` (messages, greeting, composer), `MarkdownView.swift` (reply formatting), `HistoryView.swift` (chat list), `SettingsView.swift`, `Theme.swift` (palette, accent colors), `ChatStore.swift` (chats, streaming, saving), `LlamaClient.swift` (API calls), `ServerSettings.swift`, `WebSearch.swift` (Tavily / You.com), `SearchDecision.swift` (when to search), `Models.swift`.
+- `Sources/Qwen/`: `QwenApp.swift` (entry, colors), `ContentView.swift` (top bar), `ChatView.swift` (messages, greeting, composer), `MarkdownView.swift` (reply formatting), `HistoryView.swift` (chat list), `SettingsView.swift`, `Theme.swift` (palette, accent colors), `ChatStore.swift` (chats, streaming, saving), `LlamaClient.swift` (API calls), `ServerSettings.swift`, `WebSearch.swift` (Tavily / You.com), `SearchDecision.swift` (when to search), `ModelRouter.swift` (fast or smart model), `Calculator.swift` (plain math), `Models.swift`.
 - `mac/`: `install.sh`, `uninstall.sh`, `start-server.sh`, `control.js` (the Mac side).
 - `Qwen-Info.plist`: shown name, version, network settings.
 - `Resources/AppIcon.png`: the app icon (1024x1024), set as `iconPath` in `xtool.yml`.

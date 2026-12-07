@@ -22,6 +22,8 @@ struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     var interrupted: Bool?
     /// Worked out by the app's calculator, not the model.
     var calculated: Bool?
+    /// Which model wrote it, e.g. "QWEN3 4B", shown in its readout.
+    var model: String?
 }
 
 struct ReplyStats: Codable, Hashable, Sendable {

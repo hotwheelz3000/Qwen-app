@@ -1,5 +1,10 @@
 import Foundation
 
+/// The two models on the Mac: the smart one (port 8080) and the fast one (port 8082).
+enum ModelTier: Sendable {
+    case fast, smart
+}
+
 /// Where the llama server lives. Edited in Settings (stored with @AppStorage under these keys).
 enum ServerSettings {
     static let urlKey = "serverURL"
@@ -9,6 +14,7 @@ enum ServerSettings {
     static let controlPortKey = "controlPort"
     static let defaultURL = "http://192.168.1.172:8080"
     static let defaultControlPort = 8081
+    static let fastPort = 8082
 
     /// The home Wi-Fi address, or (away == true) the Tailscale address.
     static func baseURLString(away: Bool) -> String {
@@ -45,12 +51,16 @@ enum ServerSettings {
     }
 
     /// Builds a URL on the server. Accepts "192.168.1.172:8080", "http://host:8080/" or ".../v1".
-    static func endpoint(_ path: String, away: Bool) -> URL? {
+    /// The fast model is on the same host, port 8082.
+    static func endpoint(_ path: String, away: Bool, tier: ModelTier = .smart) -> URL? {
         var base = baseURLString(away: away).trimmingCharacters(in: .whitespacesAndNewlines)
         if base.isEmpty { return nil }
         if !base.contains("://") { base = "http://" + base }
         while base.hasSuffix("/") { base.removeLast() }
         if base.hasSuffix("/v1") { base.removeLast(3) }
-        return URL(string: base + path)
+        guard let url = URL(string: base + path) else { return nil }
+        guard tier == .fast, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        parts.port = fastPort
+        return parts.url
     }
 }
