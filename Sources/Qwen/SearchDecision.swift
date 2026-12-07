@@ -82,7 +82,42 @@ enum SearchDecision {
     }
 
     /// The website named in a message ("recipe.com", "from recipe .com", "on espn.com"), if any.
+    /// Sites people name without ".com". Reddit counts whenever it's mentioned; the others only
+    /// after "on", "from", "in" or "according to" ("reviews on yelp"), so "amazon rainforest" stays general.
+    private static let namedSites: [(String, String)] = [
+        ("youtube", "youtube.com"), ("wikipedia", "wikipedia.org"), ("imdb", "imdb.com"),
+        ("rotten tomatoes", "rottentomatoes.com"), ("yelp", "yelp.com"), ("amazon", "amazon.com"),
+        ("allrecipes", "allrecipes.com"), ("genius", "genius.com"), ("espn", "espn.com"),
+        ("tiktok", "tiktok.com"), ("twitter", "x.com"), ("letterboxd", "letterboxd.com"),
+        ("goodreads", "goodreads.com"), ("github", "github.com"), ("stack overflow", "stackoverflow.com"),
+        ("tripadvisor", "tripadvisor.com"), ("pitchfork", "pitchfork.com"), ("metacritic", "metacritic.com"),
+    ]
+
+    /// Asks for what people think (reviews, recommendations, "worth it"): Claude would read forums
+    /// like Reddit for these, so they get a Reddit search alongside the normal one.
+    private static let opinionWords = [
+        "review", "reviews", "worth it", "recommend", "recommendation", "best ", "opinion", "opinions",
+        "thoughts on", "people say", "people think", "is it good", "any good", "which is better", " vs ",
+        "versus", "should i buy", "should i get", "experience with", "overrated", "underrated", "tips for",
+    ]
+
+    static func wantsOpinions(_ text: String) -> Bool {
+        let lower = " \(text.lowercased()) "
+        return opinionWords.contains { lower.contains($0) }
+    }
+
     static func site(in text: String) -> String? {
+        if let domain = domain(in: text) { return domain }
+        let lower = text.lowercased()
+        if lower.range(of: #"\b(reddit|subreddit|r/[a-z0-9_]+)\b"#, options: .regularExpression) != nil { return "reddit.com" }
+        for (name, domain) in namedSites
+        where lower.range(of: #"\b(on|from|in|at|according to|via)\s+\#(name)\b"#, options: .regularExpression) != nil {
+            return domain
+        }
+        return nil
+    }
+
+    private static func domain(in text: String) -> String? {
         let lower = text.lowercased().replacingOccurrences(of: #"\s+\.\s*"#, with: ".", options: .regularExpression)
         let pattern = #"\b((?:[a-z0-9-]+\.)+(?:com|org|net|io|co|gov|edu|tv|dev|app|me|us|uk|ca|news|info|ai|fm))\b"#
         // The last site named wins, so "what about allrecipes.com" after a recipe.com question moves on.

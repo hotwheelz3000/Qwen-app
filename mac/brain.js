@@ -16,7 +16,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 
-const VERSION = '1';
+const VERSION = '2';
 const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
 const SMART = 'http://127.0.0.1:8080';
 const FAST = 'http://127.0.0.1:8082';
@@ -59,11 +59,27 @@ const ACKS = new Set(['thanks', 'thank you', 'thx', 'ty', 'ok', 'okay', 'k', 'co
 
 const wordsOf = (text) => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean));
 
+// Sites people name without ".com": Reddit whenever it's mentioned, the others after "on/from/in".
+const NAMED_SITES = [['youtube', 'youtube.com'], ['wikipedia', 'wikipedia.org'], ['imdb', 'imdb.com'],
+  ['rotten tomatoes', 'rottentomatoes.com'], ['yelp', 'yelp.com'], ['amazon', 'amazon.com'],
+  ['allrecipes', 'allrecipes.com'], ['genius', 'genius.com'], ['espn', 'espn.com'], ['tiktok', 'tiktok.com'],
+  ['twitter', 'x.com'], ['letterboxd', 'letterboxd.com'], ['goodreads', 'goodreads.com'], ['github', 'github.com'],
+  ['stack overflow', 'stackoverflow.com'], ['tripadvisor', 'tripadvisor.com'], ['pitchfork', 'pitchfork.com'],
+  ['metacritic', 'metacritic.com']];
+const OPINION_WORDS = ['review', 'reviews', 'worth it', 'recommend', 'recommendation', 'best ', 'opinion',
+  'opinions', 'thoughts on', 'people say', 'people think', 'is it good', 'any good', 'which is better', ' vs ',
+  'versus', 'should i buy', 'should i get', 'experience with', 'overrated', 'underrated', 'tips for'];
+const wantsOpinions = (text) => OPINION_WORDS.some((w) => ` ${text.toLowerCase()} `.includes(w));
+
 function site(text) {
   const lower = text.toLowerCase().replace(/\s+\.\s*/g, '.');
   const all = [...lower.matchAll(/\b((?:[a-z0-9-]+\.)+(?:com|org|net|io|co|gov|edu|tv|dev|app|me|us|uk|ca|news|info|ai|fm))\b/g)];
-  if (!all.length) return null;
-  return all[all.length - 1][1].replace(/^www\./, '');
+  if (all.length) return all[all.length - 1][1].replace(/^www\./, '');
+  if (/\b(reddit|subreddit|r\/[a-z0-9_]+)\b/.test(lower)) return 'reddit.com';
+  for (const [name, domain] of NAMED_SITES) {
+    if (new RegExp(`\\b(on|from|in|at|according to|via)\\s+${name}\\b`).test(lower)) return domain;
+  }
+  return null;
 }
 
 function fromKeywords(text) {
@@ -282,6 +298,15 @@ async function search(question, keys, provider) {
   if (!outcome.results.length && domain) {
     try { outcome = await searchWithFallback(query, { news: false, site: null, page }, keys, provider); } catch { /* keep */ }
   }
+  // Opinions and reviews: also read what people say on Reddit, the way Claude would.
+  const opinions = !domain && wantsOpinions(question);
+  if (opinions) {
+    try {
+      const forum = await searchWithFallback(query, { news: false, site: 'reddit.com', page: false }, keys, provider);
+      const seen = new Set(outcome.results.map((r) => r.url));
+      outcome.results = [...forum.results.filter((r) => !seen.has(r.url)).slice(0, 2), ...outcome.results];
+    } catch { /* the normal results are enough */ }
+  }
   if (!domain && outcome.results.length < 3) {
     try {
       const more = await searchWithFallback(freshQuery(question), { news: false, site: null, page }, keys, provider);
@@ -290,7 +315,7 @@ async function search(question, keys, provider) {
       outcome.summary = outcome.summary || more.summary;
     } catch { /* keep what we have */ }
   }
-  if (!page) outcome.results = ranked(outcome.results);
+  if (!page && !domain && !opinions) outcome.results = ranked(outcome.results);
   return outcome;
 }
 

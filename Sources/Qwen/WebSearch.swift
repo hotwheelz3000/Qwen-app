@@ -105,13 +105,22 @@ enum WebSearch {
         if outcome.results.isEmpty, site != nil, let more = try? await searchWithFallback(query, news: false, site: nil, page: page) {
             outcome = more
         }
+        // Opinions and reviews: also read what people say on Reddit, the way Claude would.
+        let opinions = site == nil && SearchDecision.wantsOpinions(question)
+        if opinions, let forum = try? await searchWithFallback(query, news: false, site: "reddit.com", page: false) {
+            var seen = Set(outcome.results.map(\.url))
+            let threads = forum.results.filter { seen.insert($0.url).inserted }.prefix(2)
+            // Up front, so they make the cut of results the model reads.
+            outcome.results = Array(threads) + outcome.results
+        }
         if site == nil, outcome.results.count < 3, let more = try? await searchWithFallback(freshQuery(question), news: false, site: nil, page: page) {
             var seen = Set(outcome.results.map(\.url))
             outcome.results += more.results.filter { seen.insert($0.url).inserted }
             outcome.summary = outcome.summary ?? more.summary
         }
         // Page searches keep the provider's order: its best match is the page worth reading.
-        if !page { outcome.results = ranked(outcome.results) }
+        // Asked for a site or for opinions: keep that order (forum threads are what was asked for).
+        if !page, site == nil, !opinions { outcome.results = ranked(outcome.results) }
         return outcome
     }
 
