@@ -47,13 +47,21 @@ enum SearchDecision {
         "look it up", "same", "that", "this", "it ", "them", "those", "why", "really", "source", "where",
     ]
 
+    private static let acknowledgements: Set<String> = [
+        "thanks", "thank you", "thx", "ty", "ok", "okay", "k", "cool", "nice", "great", "lol", "lmao", "yes",
+        "no", "yep", "nope", "got it", "perfect", "awesome", "bet", "word", "good", "wow", "hi", "hello", "hey",
+    ]
+
     /// What to search for: the latest message, joined with the one before it when the latest is a short
     /// follow-up ("from the web", "what about tomorrow") that can't stand on its own.
     static func searchQuestion(from history: [ChatMessage]) -> String? {
         let asks = history.filter { $0.role == .user }.map(\.content)
         guard let last = asks.last else { return nil }
-        guard asks.count >= 2 else { return last }
         let lower = last.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        // "thanks", "ok", "lol": a reply, not a question, so never a search.
+        let bare = lower.trimmingCharacters(in: .punctuationCharacters.union(.symbols).union(.whitespaces))
+        if acknowledgements.contains(bare) { return nil }
+        guard asks.count >= 2 else { return last }
         let words = lower.split(whereSeparator: \.isWhitespace).count
         let isFollowUp = words <= 4 || (words <= 10 && followUpStarts.contains { lower.hasPrefix($0) })
         guard isFollowUp else { return last }
@@ -64,7 +72,11 @@ enum SearchDecision {
     static func site(in text: String) -> String? {
         let lower = text.lowercased().replacingOccurrences(of: #"\s+\.\s*"#, with: ".", options: .regularExpression)
         let pattern = #"\b((?:[a-z0-9-]+\.)+(?:com|org|net|io|co|gov|edu|tv|dev|app|me|us|uk|ca|news|info|ai|fm))\b"#
-        guard let range = lower.range(of: pattern, options: .regularExpression) else { return nil }
+        // The last site named wins, so "what about allrecipes.com" after a recipe.com question moves on.
+        guard let regex = try? NSRegularExpression(pattern: pattern),
+              let match = regex.matches(in: lower, range: NSRange(lower.startIndex..., in: lower)).last,
+              let range = Range(match.range(at: 1), in: lower)
+        else { return nil }
         var host = String(lower[range])
         if host.hasPrefix("www.") { host.removeFirst(4) }
         return host
