@@ -49,7 +49,15 @@ enum Sports {
     /// Words that ask for a result.
     private static let scoreWords = [
         "score", "scores", "game", "games", "result", "results", "won", "win", "lose", "lost", "beat",
-        "final", "scoreboard",
+        "final", "scoreboard", "scorer", "scorers", "leaders", "leader", "stats", "points", "rebounds",
+        "assists", "performers", "scored",
+    ]
+
+    /// Words that ask for players' numbers, not just the score.
+    private static let statWords: [(String, String)] = [
+        ("rebound", "rebounds"), ("assist", "assists"), ("scorer", "points"), ("scored", "points"),
+        ("points", "points"), ("leader", "points"), ("leading", "points"), ("stats", "points"),
+        ("performer", "points"), ("best player", "points"), ("dropped", "points"),
     ]
 
     struct Ask: Sendable {
@@ -57,6 +65,8 @@ enum Sports {
         let date: Date
         /// A team nickname to keep, or nil for every game.
         let team: String?
+        /// ESPN's stat category to show leaders for ("points", "rebounds", "assists"), or nil for scores only.
+        let stat: String?
         let dayLabel: String
     }
 
@@ -90,7 +100,8 @@ enum Sports {
             date = calendar.date(byAdding: .day, value: 1, to: early ? now : today) ?? today
             dayLabel = "Tomorrow"
         }
-        return Ask(league: league, date: date, team: team, dayLabel: dayLabel)
+        let stat = statWords.first { lower.contains($0.0) }?.1
+        return Ask(league: league, date: date, team: team, stat: stat, dayLabel: dayLabel)
     }
 
     struct Answer: Sendable {
@@ -115,10 +126,24 @@ enum Sports {
                             let displayName: String?
                             let shortDisplayName: String?
                         }
+                        struct Category: Decodable {
+                            struct Leader: Decodable {
+                                struct Athlete: Decodable {
+                                    let displayName: String?
+                                    let shortName: String?
+                                }
+                                let displayValue: String?
+                                let value: Double?
+                                let athlete: Athlete?
+                            }
+                            let name: String?
+                            let leaders: [Leader]?
+                        }
                         let homeAway: String?
                         let score: String?
                         let winner: Bool?
                         let team: Team?
+                        let leaders: [Category]?
                     }
                     let competitors: [Competitor]?
                 }
@@ -142,6 +167,8 @@ enum Sports {
         else { return nil }
 
         var lines: [String] = []
+        // (player, team, value) for the stat asked about, across every game.
+        var standouts: [(name: String, team: String, value: Double, shown: String)] = []
         for event in feed.events ?? [] {
             let teams = event.competitions?.first?.competitors ?? []
             guard let away = teams.first(where: { $0.homeAway == "away" }) ?? teams.first,
@@ -169,6 +196,18 @@ enum Sports {
                     return state == "post" && competitor.winner == true ? "**\(text)**" : text
                 }
                 lines.append("- \(parts.joined(separator: ", ")) · \(detail)")
+                if let stat = ask.stat {
+                    var bits: [String] = []
+                    for (competitor, team) in ordered {
+                        guard let leader = competitor.leaders?.first(where: { $0.name == stat })?.leaders?.first,
+                              let name = leader.athlete?.shortName ?? leader.athlete?.displayName
+                        else { continue }
+                        let shown = leader.displayValue ?? "\(Int(leader.value ?? 0))"
+                        bits.append("\(name) \(shown)")
+                        standouts.append((name, team, leader.value ?? Double(shown) ?? 0, shown))
+                    }
+                    if !bits.isEmpty { lines.append("  - \(bits.joined(separator: " · "))") }
+                }
             }
         }
 
@@ -179,6 +218,12 @@ enum Sports {
             let who = ask.team.map { "The \($0.capitalized) didn't play" } ?? "No \(ask.league.label) games"
             return Answer(text: "\(who) \(ask.dayLabel.lowercased()) (\(day)).", source: source)
         }
-        return Answer(text: "**\(ask.league.label), \(day)**\n\n" + lines.joined(separator: "\n"), source: source)
+        var text = "**\(ask.league.label), \(day)**\n\n"
+        if let stat = ask.stat, !standouts.isEmpty {
+            let top = standouts.sorted { $0.value > $1.value }.prefix(5)
+            text += "**Top \(stat)**\n" + top.map { "- \($0.name) (\($0.team)) \($0.shown)" }.joined(separator: "\n")
+            text += "\n\n**Games**\n"
+        }
+        return Answer(text: text + lines.joined(separator: "\n"), source: source)
     }
 }
