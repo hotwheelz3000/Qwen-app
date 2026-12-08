@@ -159,7 +159,7 @@ final class ChatStore {
     }
 
     /// Sends in the current chat, starting a new one if none is open.
-    func send(_ text: String) {
+    func send(_ text: String, detailed: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, streamingID == nil else { return }
 
@@ -179,10 +179,21 @@ final class ChatStore {
             conversations[index].title = String(trimmed.prefix(40))
         }
         // Plain math is answered exactly here, whatever the chat was about.
+        if detailed, let last = conversations[index].messages.indices.last {
+            conversations[index].messages[last].detailed = true
+        }
         // "remember …" / "forget …" / "what do you remember?" are handled on the phone.
         if let result = Memory.command(trimmed) {
             var reply = ChatMessage(role: .assistant, content: result)
             reply.model = "MEMORY"
+            conversations[index].messages.append(reply)
+            conversations[index].updatedAt = Date()
+            save()
+            return
+        }
+        if !detailed, let result = Converter.answer(trimmed) {
+            var reply = ChatMessage(role: .assistant, content: result)
+            reply.model = "CONVERT"
             conversations[index].messages.append(reply)
             conversations[index].updatedAt = Date()
             save()
@@ -377,7 +388,10 @@ final class ChatStore {
                     try Task.checkCancellation()
                 }
                 if let sources, !sources.isEmpty {
-                    searchContext = WebSearch.context(for: sources, summary: summary)
+                    searchContext = WebSearch.context(
+                        for: sources, summary: summary,
+                        detailed: history.last(where: { $0.role == .user })?.detailed == true
+                    )
                     setSearch(note: nil, sources: sources, replyID: replyID, in: conversationID)
                     setSummary(summary, replyID: replyID, in: conversationID)
                     activity = "Reading results…"
@@ -438,6 +452,31 @@ final class ChatStore {
             handle(error, replyID: replyID, in: conversationID)
         }
         finish(replyID: replyID, in: conversationID)
+    }
+
+    /// After the first reply, the fast model names the chat in a few words, unless it was renamed.
+    private func nameChat(_ conversationID: UUID) {
+        guard let index = index(of: conversationID) else { return }
+        let messages = conversations[index].messages
+        guard messages.count == 2, messages[1].role == .assistant, !messages[1].isError,
+              let first = messages.first, first.role == .user,
+              conversations[index].title == String(first.content.prefix(40))
+        else { return }
+        let away = usingAway
+        Task {
+            let system = "Write a title for a chat that starts with this message: 2 to 5 words, title case, "
+                + "no quotes, no punctuation at the end. Reply with only the title."
+            guard var title = await LlamaClient.complete(
+                system: system, user: String(first.content.prefix(300)), maxTokens: 16, away: away
+            ) else { return }
+            title = title.components(separatedBy: .newlines).first ?? title
+            title = title.trimmingCharacters(in: CharacterSet(charactersIn: "\"'`.*# ").union(.whitespaces))
+            guard title.count >= 2, title.count <= 50, let index = self.index(of: conversationID),
+                  conversations[index].title == String(first.content.prefix(40))
+            else { return }
+            conversations[index].title = title
+            save()
+        }
     }
 
     /// What the brain reports before the reply: progress, the model it picked, the sources it used.
@@ -572,6 +611,7 @@ final class ChatStore {
         activity = nil
         endBackgroundTask()
         save()
+        nameChat(conversationID)
         // Cut off while away but the app is already back: pick it up now.
         if isActive, let id = resumeID {
             resumeID = nil

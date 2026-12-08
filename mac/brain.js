@@ -15,8 +15,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { spawn } = require('child_process');
 
-const VERSION = '2';
+const VERSION = '3';
 const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
 const SMART = 'http://127.0.0.1:8080';
 const FAST = 'http://127.0.0.1:8082';
@@ -330,7 +331,7 @@ function cleanPage(text, limit = 3000) {
   return joined.slice(0, Math.max(limit, 500));
 }
 
-function context(results, summary) {
+function context(results, summary, detailed) {
   const lines = ['Web search results (they are newer than your training data: trust them over what you remember):', ''];
   if (summary) lines.push(`Search summary: ${summary}`, '');
   lines.push('Results are listed newest first, with social posts and forums last.', '');
@@ -341,7 +342,9 @@ function context(results, summary) {
     lines.push(i === pageIndex ? cleanPage(r.content) : String(r.snippet || '').slice(0, 400), '');
   });
   lines.push('Go with what the newest reliable sources agree on. When results disagree, the newest one is correct: older ones may describe something still in progress that has since finished.');
-  lines.push('Answer the question below from these results, in one to three sentences.');
+  lines.push(detailed
+    ? 'Answer the question below from these results in full detail: the important specifics, organized clearly.'
+    : 'Answer the question below from these results, in one to three sentences.');
   lines.push('If it asks for scores or results: list every game you find, one per line (winner first with the score), not just one.');
   lines.push("If it asks for a recipe, steps or instructions: pick the single best result that has the full page text and give its complete recipe or steps (ingredients with amounts, then numbered steps). Don't summarize or compare several options.");
   lines.push("No citation markers and no notes about sources. If they don't answer it, say so in one sentence.");
@@ -370,13 +373,14 @@ function pickTier(messages, searched, pageText) {
 
 // ---------- The chat endpoint ----------
 
-function systemPrompt(extra) {
+function systemPrompt(extra, detailed) {
   const today = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
   const lines = [
     `Today's date is ${today}.`,
     'Answer directly: lead with the answer, keep it short, no preamble, no closing notes or caveats unless they matter. Add detail only when asked.',
     "This app searches the web for you when a question needs it. Never say you can't browse or access the internet. If you don't know something, say so in one sentence.",
   ];
+  if (detailed) lines.push('For this question the user switched on Detailed: give a full, thorough answer with the important specifics, organized with short headings or lists where it helps.');
   if (extra) lines.push(extra);
   return lines.join('\n\n');
 }
@@ -421,17 +425,18 @@ async function chat(req, res) {
   }
   if (closed) return;
 
-  const messages = [{ role: 'system', content: systemPrompt(options.systemPrompt) }, ...history];
+  const detailed = options.detailed === true;
+  const messages = [{ role: 'system', content: systemPrompt(options.systemPrompt, detailed) }, ...history];
   const searched = Boolean(sources && sources.length);
   if (searched) {
     meta({ activity: 'Reading results…' });
     const last = messages.length - 1;
     if (messages[last].role === 'user') {
-      messages[last] = { role: 'user', content: `${context(sources, summary)}\n\nQuestion: ${messages[last].content}` };
+      messages[last] = { role: 'user', content: `${context(sources, summary, detailed)}\n\nQuestion: ${messages[last].content}` };
     }
   }
   const pageText = Boolean(sources && sources.some((s) => (s.content || '').length > 0));
-  let chosen = options.forceSmart ? 'smart' : pickTier(history, searched, pageText);
+  let chosen = options.forceSmart || detailed ? 'smart' : pickTier(history, searched, pageText);
   if (chosen === 'fast' && !(await online(FAST))) chosen = 'smart';
   const base = chosen === 'fast' ? FAST : SMART;
   // The app keeps the sources without page text (it only shows titles and links).
@@ -476,3 +481,14 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => log(`Qwen brain ${VERSION} listening on ${PORT}`));
+
+// Keep the Mac from sleeping while the brain runs, so Qwen answers from anywhere. -i: no idle
+// sleep; -s: no system sleep while plugged in. The screen can still turn off. caffeinate exits
+// by itself when the brain does (-w).
+try {
+  const awake = spawn('/usr/bin/caffeinate', ['-i', '-s', '-w', String(process.pid)], { stdio: 'ignore' });
+  awake.on('error', (error) => log('caffeinate failed', error.message));
+  log('Keeping the Mac awake while plugged in');
+} catch (error) {
+  log('caffeinate failed', error.message);
+}

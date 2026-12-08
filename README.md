@@ -14,6 +14,10 @@ An iPhone chat app for the local model running on my iMac with [llama-mc](https:
 - Weather straight from Open-Meteo (free, no key): today, tomorrow, a weekday, the weekend or the week, for the city you name or the one in Memory. About a second, no Mac needed.
 - Memory: "remember …", "forget …", "what do you remember?" in chat, or the Memory section in Settings. Kept on the phone and sent with each question; your city is used for the weather.
 - The status line shows BRAIN when the Mac brain is answering.
+- Conversions and time zones answered instantly on the phone: "5 miles in km", "350F to C", "2 cups in ml", "what time is it in Tokyo", "3pm LA in London".
+- Detailed switch (left of the message box): the next question gets a full answer from the 9B instead of a short one.
+- Chats are named by the fast model after the first reply.
+- The Mac brain keeps the Mac from sleeping while it's plugged in (the screen can still turn off).
 - Mic button for dictation; speaker button under a reply reads it aloud.
 - Leaving the app: it asks iOS for extra time to finish the reply. If the reply is cut off anyway, it's marked and asked again when you come back (reusing the same search results), and a finished reply in the background shows a "Qwen replied" notification.
 - Two models, picked per reply: short, simple messages and answers read off the web (scores, dates, recipes, steps) go to the fast 4B; longer asks, explanations, writing, code and long chats go to the smart 9B (also used whenever the 4B isn't running). Retry always uses the 9B. Each reply's readout names its model.
@@ -43,7 +47,7 @@ The app uses plain `http` on the home network, allowed by `NSAllowsLocalNetworki
 
 ## Files
 
-- `Sources/Qwen/`: `QwenApp.swift` (entry, colors), `ContentView.swift` (top bar), `ChatView.swift` (messages, greeting, composer), `MarkdownView.swift` (reply formatting), `HistoryView.swift` (chat list), `SettingsView.swift`, `Theme.swift` (palette, accent colors), `ChatStore.swift` (chats, streaming, saving), `LlamaClient.swift` (API calls), `ServerSettings.swift`, `WebSearch.swift` (Tavily / Firecrawl / You.com), `Voice.swift` (read aloud, dictation), `Sports.swift` (ESPN scores), `Weather.swift` (forecast), `Memory.swift`, `RemoteConfig.swift` (settings file), `SearchDecision.swift` (when to search), `ModelRouter.swift` (fast or smart model), `Calculator.swift` (plain math), `Models.swift`.
+- `Sources/Qwen/`: `QwenApp.swift` (entry, colors), `ContentView.swift` (top bar), `ChatView.swift` (messages, greeting, composer), `MarkdownView.swift` (reply formatting), `HistoryView.swift` (chat list), `SettingsView.swift`, `Theme.swift` (palette, accent colors), `ChatStore.swift` (chats, streaming, saving), `LlamaClient.swift` (API calls), `ServerSettings.swift`, `WebSearch.swift` (Tavily / Firecrawl / You.com), `Voice.swift` (read aloud, dictation), `Sports.swift` (ESPN scores), `Weather.swift` (forecast), `Memory.swift`, `Converter.swift` (units, time zones), `RemoteConfig.swift` (settings file), `SearchDecision.swift` (when to search), `ModelRouter.swift` (fast or smart model), `Calculator.swift` (plain math), `Models.swift`.
 - `mac/`: `install.sh`, `uninstall.sh`, `start-server.sh`, `control.js` (the Mac side).
 - `Qwen-Info.plist`: shown name, version, network settings.
 - `Resources/AppIcon.png`: the app icon (1024x1024), set as `iconPath` in `xtool.yml`.

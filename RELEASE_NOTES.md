@@ -1,1 +1,1 @@
-Instant weather: ask "weather tomorrow" or "rain this weekend in Chicago". Memory: say "remember I live in Los Angeles" (or add things in Settings) and Qwen uses it. The status line shows BRAIN when your Mac's brain is answering. The thinking bars move again.
+Detailed switch: tap the lines icon next to the message box for a full answer. Instant conversions and time zones ("5 miles in km", "3pm LA in London"). Chats get short, smart names. Your Mac now stays awake while plugged in, so Qwen keeps answering when you're away (arrives on the Mac by itself).

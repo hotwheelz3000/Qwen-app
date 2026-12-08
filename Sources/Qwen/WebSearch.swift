@@ -436,7 +436,7 @@ enum WebSearch {
     }
 
     /// The block put in front of the user's question when a search ran.
-    static func context(for results: [SearchResult], summary: String?) -> String {
+    static func context(for results: [SearchResult], summary: String?, detailed: Bool = false) -> String {
         var lines = [
             "Web search results (they are newer than your training data: trust them over what you remember):",
             "",
@@ -463,7 +463,9 @@ enum WebSearch {
             lines.append("")
         }
         lines.append("Go with what the newest reliable sources agree on. When results disagree, the newest one is correct: older ones may describe something still in progress that has since finished.")
-        lines.append("Answer the question below from these results, in one to three sentences.")
+        lines.append(detailed
+            ? "Answer the question below from these results in full detail: the important specifics, organized clearly."
+            : "Answer the question below from these results, in one to three sentences.")
         lines.append("If it asks for scores or results: list every game you find, one per line (winner first with the score), not just one.")
         lines.append("If it asks for a recipe, steps or instructions: pick the single best result that has the full page text and give its complete recipe or steps (ingredients with amounts, then numbered steps). Don't summarize or compare several options.")
         lines += RemoteConfig.current.answerRules ?? []

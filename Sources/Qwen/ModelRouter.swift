@@ -16,6 +16,8 @@ enum ModelRouter {
     /// who won) go to the 4B even with search results, so they come back in seconds.
     static func tier(for history: [ChatMessage], searched: Bool, pageText: Bool = false) -> ModelTier {
         // Copying a recipe or steps out of a page is easy work, and the 4B writes ~2.5x faster.
+        // Detailed answers are long writing: the 9B.
+        if history.last(where: { $0.role == .user })?.detailed == true { return .smart }
         if pageText { return .fast }
         guard let last = history.last(where: { $0.role == .user })?.content.lowercased() else { return .smart }
         if searched {

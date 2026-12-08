@@ -8,6 +8,8 @@ struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
 
     var id = UUID()
     var role: Role
+    /// The Detailed switch was on when this question was sent: answer in full, not briefly.
+    var detailed: Bool?
     var content: String
     var isError = false
     /// Speed of a finished reply, shown under it.

@@ -10,6 +10,7 @@ struct ChatView: View {
 
     @Environment(ChatStore.self) private var store
     @State private var draft = ""
+    @State private var detailed = false
     @State private var dictation = Dictation()
     @State private var sendCount = 0
     @FocusState private var inputFocused: Bool
@@ -68,6 +69,7 @@ struct ChatView: View {
             Composer(
                 draft: $draft,
                 dictation: dictation,
+                detailed: $detailed,
                 isStreaming: isStreaming,
                 isBusy: store.streamingID != nil,
                 focused: $inputFocused,
@@ -90,8 +92,9 @@ struct ChatView: View {
 
     private func send() {
         if dictation.isRecording { dictation.stop() }
-        store.send(draft)
+        store.send(draft, detailed: detailed)
         draft = ""
+        detailed = false
         sendCount += 1
     }
 }
@@ -408,6 +411,8 @@ struct ThinkingDots: View {
 struct Composer: View {
     @Binding var draft: String
     let dictation: Dictation
+    /// On: the next question gets a full answer instead of a short one. Turns off after sending.
+    @Binding var detailed: Bool
     let isStreaming: Bool
     let isBusy: Bool
     var focused: FocusState<Bool>.Binding
@@ -432,13 +437,31 @@ struct Composer: View {
                     .padding(.top, Theme.space2)
             }
         HStack(alignment: .bottom, spacing: Theme.space1) {
-            TextField(dictation.isRecording ? "Listening…" : "Ask Qwen", text: $draft, axis: .vertical)
+            Button {
+                detailed.toggle()
+            } label: {
+                Image(systemName: detailed ? "text.justify.leading" : "text.alignleft")
+                    .font(.system(size: 17, weight: detailed ? .bold : .medium))
+                    .foregroundStyle(detailed ? AnyShapeStyle(.tint) : AnyShapeStyle(Theme.textMuted))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressStyle())
+            .padding(.leading, Theme.space1)
+            .padding(.bottom, Theme.space1)
+            .sensoryFeedback(.selection, trigger: detailed)
+            .accessibilityLabel(detailed ? "Detailed answer on" : "Detailed answer off")
+
+            TextField(
+                dictation.isRecording ? "Listening…" : detailed ? "Ask for a detailed answer" : "Ask Qwen",
+                text: $draft, axis: .vertical
+            )
                 .font(Theme.body)
                 .lineLimit(1...8)
                 .textFieldStyle(.plain)
                 .foregroundStyle(Theme.text)
                 .focused(focused)
-                .padding(.leading, Theme.space4)
+                .padding(.leading, Theme.space1)
                 .padding(.vertical, 12)
 
             Button {

@@ -105,6 +105,7 @@ enum LlamaClient {
         struct Options: Encodable {
             let searchAuto: Bool
             let forceSmart: Bool
+            let detailed: Bool
             let systemPrompt: String
             let reuse: Reuse?
         }
@@ -132,6 +133,7 @@ enum LlamaClient {
             messages: history.map { .init(role: $0.role.rawValue, content: $0.content) },
             qwen: Options(
                 searchAuto: WebSearch.autoEnabled, forceSmart: forceSmart,
+                detailed: history.last(where: { $0.role == .user })?.detailed == true,
                 systemPrompt: [Memory.promptLine, ServerSettings.systemPrompt]
                     .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n"),
                 reuse: reuse.map { Reuse(sources: $0.results, summary: $0.summary) }
@@ -197,6 +199,9 @@ enum LlamaClient {
             "This app searches the web for you when a question needs it. Never say you can't browse or access the internet. If you don't know something, say so in one sentence.",
         ]
         system += RemoteConfig.current.systemLines ?? []
+        if history.last(where: { $0.role == .user })?.detailed == true {
+            system.append("For this question the user switched on Detailed: give a full, thorough answer with the important specifics, organized with short headings or lists where it helps.")
+        }
         if let memory = Memory.promptLine { system.append(memory) }
         if !ServerSettings.systemPrompt.isEmpty { system.append(ServerSettings.systemPrompt) }
         var messages: [RequestBody.Message] = [.init(role: "system", content: system.joined(separator: "\n\n"))]
