@@ -17,7 +17,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-const VERSION = '8';
+const VERSION = '9';
 const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
 const SMART = 'http://127.0.0.1:8080';
 const FAST = 'http://127.0.0.1:8082';
@@ -237,10 +237,11 @@ async function post(url, headers, body, timeout) {
 }
 
 const providers = {
-  async tavily(query, { news, site: domain, page }, key) {
+  async tavily(query, { news, site: domain, page, recent }, key) {
     const body = { query, topic: news ? 'news' : 'general', max_results: 8, search_depth: 'basic',
       include_answer: 'basic', include_published_date: true };
     if (domain) body.include_domains = [domain];
+    if (recent) body.time_range = recent;
     if (page) { body.max_results = 4; body.include_raw_content = 'markdown'; }
     const data = await post('https://api.tavily.com/search', { Authorization: `Bearer ${key}` }, body, 20000);
     return {
@@ -251,9 +252,10 @@ const providers = {
       summary: (data.answer || '').trim() || null,
     };
   },
-  async firecrawl(query, { news, site: domain, page }, key) {
+  async firecrawl(query, { news, site: domain, page, recent }, key) {
     const body = { query, sources: news ? ['news', 'web'] : ['web'], limit: 6, country: 'US' };
     if (domain) body.includeDomains = [domain];
+    if (recent) body.tbs = recent === 'week' ? 'qdr:w' : 'qdr:m';
     if (page) { body.limit = 2; body.scrapeOptions = { formats: [{ type: 'markdown' }] }; }
     const data = await post('https://api.firecrawl.dev/v2/search', { Authorization: `Bearer ${key}` }, body, 25000);
     const items = [...(data.data?.news || []), ...(data.data?.web || [])];
@@ -265,9 +267,10 @@ const providers = {
       summary: null,
     };
   },
-  async you(query, { site: domain, page }, key) {
+  async you(query, { site: domain, page, recent }, key) {
     const body = { query, count: 6, extraction: { extraction_mode: page ? 'full_page' : 'highlights' } };
     if (domain) body.include_domains = [domain];
+    if (recent) body.freshness = recent;
     const data = await post('https://ydc-index.io/v1/search', { 'X-API-Key': key }, body, page ? 30000 : 20000);
     const items = [...(data.results?.news || []), ...(data.results?.web || [])].slice(0, 8);
     return {
@@ -297,7 +300,11 @@ const RELIABLE = ['apnews.com', 'reuters.com', 'bbc.com', 'bbc.co.uk', 'npr.org'
   'washingtonpost.com', 'theguardian.com', 'bloomberg.com', 'cnbc.com', 'cnn.com', 'nbcnews.com', 'cbsnews.com',
   'abcnews.go.com', 'wikipedia.org', 'britannica.com', 'nba.com', 'nfl.com', 'mlb.com', 'nhl.com', 'espn.com',
   'cbssports.com', 'si.com', 'theathletic.com', 'apple.com', 'who.int', 'nature.com', 'billboard.com',
-  'variety.com', 'hollywoodreporter.com', 'theverge.com', 'techcrunch.com'];
+  'variety.com', 'hollywoodreporter.com', 'theverge.com', 'techcrunch.com', 'deadline.com', 'latimes.com',
+  'laist.com', 'ktla.com', 'nbclosangeles.com', 'abc7.com', 'eater.com', 'sfgate.com', 'rollingstone.com',
+  'pitchfork.com', 'consumerreports.org', 'rtings.com', 'mayoclinic.org', 'clevelandclinic.org', 'webmd.com',
+  'arstechnica.com', 'engadget.com', '9to5mac.com', 'macrumors.com', 'theathletic.com', 'bleacherreport.com',
+  'axios.com', 'politico.com', 'pbs.org', 'forbes.com', 'businessinsider.com', 'investopedia.com'];
 const LOW = ['x.com', 'twitter.com', 'facebook.com', 'instagram.com', 'tiktok.com', 'reddit.com', 'quora.com',
   'pinterest.com', 'youtube.com', 'threads.net', 'medium.com', 'vocal.media'];
 
@@ -320,14 +327,81 @@ function ranked(results) {
     }).map((x) => x.r);
 }
 
-async function search(question, keys, provider) {
+// "Why / how / what happened" questions are answered from whole articles, not previews.
+const wantsArticles = (text) => /^(why|how (did|come|does|do|is|are|was)|what happened|what's going on|explain)\b/i
+  .test(text.trim()) || /\bwhy (is|are|did|was|were|does)\b/i.test(text);
+
+// Asks about something nearby: add the user's city.
+const LOCAL_WORDS = ['near me', 'nearby', 'around me', 'open now', 'open today', 'closest', 'in town',
+  'delivery', 'hours', 'is it open', 'still open', 'local'];
+const wantsLocal = (text) => LOCAL_WORDS.some((w) => text.toLowerCase().includes(w));
+
+// More than one thing to look up ("X vs Y", "A and B"): one search each, at the same time.
+async function splitQueries(question) {
+  const lower = question.toLowerCase();
+  const multi = / vs\.? | versus |\bcompare\b/.test(lower)
+    || (question.split(/\s+/).length > 8 && /\band\b|,|;/.test(lower) && /\?.*\?|\b(and|also)\b.*\b(what|when|who|how|where)\b/.test(lower));
+  if (!multi) return null;
+  const today = dayString(new Date());
+  const system = `Today is ${today}. The user's message asks about more than one thing. Write one short web `
+    + 'search query (2 to 6 keywords) for each separate thing it asks, at most 3, one per line. Reply with only the queries.';
+  const reply = await complete(system, question.slice(-600), 48);
+  if (!reply) return null;
+  const queries = reply.split('\n').map((q) => q.replace(/^[\s\-*\d.)"']+|["'\s]+$/g, '')).filter((q) => q.length >= 3).slice(0, 3);
+  return queries.length >= 2 ? queries : null;
+}
+
+// The newest date among the results, or null when none has one.
+function newestDate(results) {
+  const times = results.map((r) => Date.parse(r.date || '')).filter((t) => !Number.isNaN(t));
+  return times.length ? Math.max(...times) : null;
+}
+
+// At most two results per site, so one site can't make up the whole answer; content farms out.
+const FARMS = ['answers.com', 'ask.com', 'ehow.com', 'reference.com', 'thenewsglory.com', 'newsbreak.com',
+  'msn.com/en-us/news/other', 'pinterest.com', 'scribd.com', 'coursehero.com', 'chegg.com', 'brainly.com'];
+function diversified(results) {
+  const perHost = new Map();
+  return results.filter((r) => {
+    let host = '';
+    try { host = new URL(r.url).host.replace(/^www\./, ''); } catch { return false; }
+    if (FARMS.some((f) => `${host}${new URL(r.url).pathname}`.includes(f))) return false;
+    const count = perHost.get(host) || 0;
+    perHost.set(host, count + 1);
+    return count < 2;
+  });
+}
+
+async function search(question, keys, provider, city) {
   const domain = site(question);
   const plain = question.split(/\s+/).filter(Boolean).length <= 8 && !question.includes('Follow-up:');
   let query = plain ? freshQuery(question) : (await rewriteQuery(question)) || freshQuery(question);
   if (domain) query = query.split(domain).join('').trim();
+  if (city && wantsLocal(question) && !query.toLowerCase().includes(city.toLowerCase())) {
+    query = `${query.replace(/\b(near me|nearby|around me)\b/gi, '').trim()} ${city}`;
+  }
   const news = !domain && isBreaking(question);
-  const page = Boolean(domain) || wantsPage(question);
-  let outcome = await searchWithFallback(query, { news, site: domain, page }, keys, provider);
+  const page = Boolean(domain) || wantsPage(question) || wantsArticles(question);
+
+  // Several things asked at once: one search per thing, merged.
+  const parts = !domain ? await splitQueries(question) : null;
+  let outcome;
+  if (parts) {
+    const found = await Promise.all(parts.map((q) =>
+      searchWithFallback(freshQuery(q), { news, site: null, page: false }, keys, provider).catch(() => null)));
+    const seen = new Set();
+    const merged = [];
+    // Take turns: first result of each part, then the second of each, and so on.
+    for (let i = 0; i < 6; i += 1) {
+      for (const result of found) {
+        const item = result?.results?.[i];
+        if (item && !seen.has(item.url)) { seen.add(item.url); merged.push(item); }
+      }
+    }
+    outcome = { results: merged, summary: null };
+  } else {
+    outcome = await searchWithFallback(query, { news, site: domain, page }, keys, provider);
+  }
   if (!outcome.results.length && domain) {
     try { outcome = await searchWithFallback(query, { news: false, site: null, page }, keys, provider); } catch { /* keep */ }
   }
@@ -348,7 +422,31 @@ async function search(question, keys, provider) {
       outcome.summary = outcome.summary || more.summary;
     } catch { /* keep what we have */ }
   }
-  if (!page && !domain && !opinions) outcome.results = ranked(outcome.results);
+  // Still almost nothing: try again with the question's own words (the rewrite may have missed).
+  if (outcome.results.length < 2 && !parts) {
+    try {
+      const plainWords = question.replace(/^Follow-up:.*$/m, '').replace(/[?!.]/g, '').trim();
+      const retry = await searchWithFallback(plainWords, { news: false, site: domain, page }, keys, provider);
+      const seen = new Set(outcome.results.map((r) => r.url));
+      outcome.results.push(...retry.results.filter((r) => !seen.has(r.url)));
+      outcome.summary = outcome.summary || retry.summary;
+    } catch { /* keep what we have */ }
+  }
+  // Freshness check: a question about now whose best results are over a month old (or undated)
+  // gets one more search limited to the past month, and those results go first.
+  const asksAboutPast = /\b(19|20)\d{2}\b/.test(question) && !/\b2026\b/.test(question);
+  const newest = newestDate(outcome.results);
+  const stale = newest === null || Date.now() - newest > 30 * 24 * 3600 * 1000;
+  if (!domain && !asksAboutPast && stale && (news || isBreaking(question) || wantsArticles(question))) {
+    try {
+      const recent = await searchWithFallback(query, { news: true, site: null, page, recent: 'month' }, keys, provider);
+      const seen = new Set(recent.results.map((r) => r.url));
+      outcome.results = [...recent.results, ...outcome.results.filter((r) => !seen.has(r.url))];
+      outcome.summary = recent.summary || outcome.summary;
+    } catch { /* keep what we have */ }
+  }
+  if (!page && !domain && !opinions && !parts) outcome.results = ranked(outcome.results);
+  outcome.results = diversified(outcome.results);
   return outcome;
 }
 
@@ -367,19 +465,24 @@ function context(results, summary, detailed) {
   const lines = ['Web search results (they are newer than your training data: trust them over what you remember):', ''];
   if (summary) lines.push(`Search summary: ${summary}`, '');
   lines.push('Results are listed newest first, with social posts and forums last.', '');
-  const top = results.slice(0, 4);
-  const pageIndex = top.findIndex((r) => (r.content || '').length > 400);
+  const top = results.slice(0, 5);
+  // The first two results with page text are read in full (articles for why/how questions,
+  // the recipe or scoreboard page otherwise); the rest are short previews.
+  const pages = top.map((r, i) => ((r.content || '').length > 400 ? i : -1)).filter((i) => i >= 0).slice(0, 2);
   top.forEach((r, i) => {
-    lines.push(`[${i + 1}] ${r.title}${r.date ? ` (published ${r.date})` : ''}`);
-    lines.push(i === pageIndex ? cleanPage(r.content) : String(r.snippet || '').slice(0, 400), '');
+    let host = '';
+    try { host = new URL(r.url).host.replace(/^www\./, ''); } catch { /* none */ }
+    lines.push(`[${i + 1}] ${r.title} (${host}${r.date ? `, published ${r.date}` : ''})`);
+    lines.push(pages.includes(i) ? cleanPage(r.content, pages.length > 1 ? 2500 : 3000) : String(r.snippet || '').slice(0, 400), '');
   });
-  lines.push('Go with what the newest reliable sources agree on. When results disagree, the newest one is correct: older ones may describe something still in progress that has since finished.');
+  lines.push('Go with what the newest reliable sources agree on. When results disagree, the newest one is usually correct: older ones may describe something still in progress that has since finished.');
+  lines.push('If reliable sources genuinely disagree on something that matters to the answer, say so in one short sentence, naming the sources (e.g. "ESPN says X; newer reports say Y").');
   lines.push(detailed
     ? 'Answer the question below from these results in full detail: the important specifics, organized clearly.'
     : 'Answer the question below from these results, in one to three sentences.');
   lines.push('If it asks for scores or results: list every game you find, one per line (winner first with the score), not just one.');
   lines.push("If it asks for a recipe, steps or instructions: pick the single best result that has the full page text and give its complete recipe or steps (ingredients with amounts, then numbered steps). Don't summarize or compare several options.");
-  lines.push("No citation markers and no notes about sources. If they don't answer it, say so in one sentence.");
+  lines.push("No citation markers. Never mention \"search results\" or \"the provided sources\": just answer. If they don't answer it, say in one sentence that you couldn't find it, and what you did find if it's close.");
   return lines.join('\n');
 }
 
@@ -445,7 +548,7 @@ async function chat(req, res) {
       if (await needsSearch(question, options.searchAlways !== false)) {
         meta({ activity: 'Searching the web…' });
         try {
-          const outcome = await search(question, keys, provider);
+          const outcome = await search(question, keys, provider, options.city || '');
           sources = outcome.results;
           summary = outcome.summary;
           if (!sources.length) note = 'No web results found.';

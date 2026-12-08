@@ -126,6 +126,7 @@ enum LlamaClient {
             let searchAlways: Bool
             let forceSmart: Bool
             let detailed: Bool
+            let city: String
             let systemPrompt: String
             let reuse: Reuse?
         }
@@ -154,6 +155,7 @@ enum LlamaClient {
             qwen: Options(
                 searchAuto: WebSearch.autoEnabled, searchAlways: WebSearch.alwaysEnabled, forceSmart: forceSmart,
                 detailed: history.last(where: { $0.role == .user })?.detailed == true,
+                city: Memory.city,
                 systemPrompt: [Memory.promptLine, ServerSettings.systemPrompt]
                     .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n"),
                 reuse: reuse.map { Reuse(sources: $0.results, summary: $0.summary) }

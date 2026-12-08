@@ -106,8 +106,14 @@ enum WebSearch {
             query = query.replacingOccurrences(of: site, with: "", options: .caseInsensitive)
                 .trimmingCharacters(in: .whitespaces)
         }
+        // Something nearby ("near me", "open now"): add the city from Memory.
+        let city = Memory.city
+        if !city.isEmpty, SearchDecision.wantsLocal(question), !query.lowercased().contains(city.lowercased()) {
+            query = query.replacingOccurrences(of: #"(?i)\b(near me|nearby|around me)\b"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces) + " " + city
+        }
         let news = site == nil && SearchDecision.isBreaking(question)
-        let page = site != nil || SearchDecision.wantsPage(question)
+        let page = site != nil || SearchDecision.wantsPage(question) || SearchDecision.wantsArticles(question)
         var outcome = try await searchWithFallback(query, news: news, site: site, page: page)
         if outcome.results.isEmpty, site != nil, let more = try? await searchWithFallback(query, news: false, site: nil, page: page) {
             outcome = more
@@ -125,20 +131,43 @@ enum WebSearch {
             outcome.results += more.results.filter { seen.insert($0.url).inserted }
             outcome.summary = outcome.summary ?? more.summary
         }
+        // Still almost nothing: try the question's own words (the rewrite may have missed).
+        if outcome.results.count < 2 {
+            let words = question.replacingOccurrences(of: #"(?m)^Follow-up:.*$"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "?!.")))
+            if let retry = try? await searchWithFallback(words, news: false, site: site, page: page) {
+                var seen = Set(outcome.results.map(\.url))
+                outcome.results += retry.results.filter { seen.insert($0.url).inserted }
+                outcome.summary = outcome.summary ?? retry.summary
+            }
+        }
+        // Freshness check: a question about now whose best results are over a month old (or
+        // undated) gets one more search limited to the past month; those results go first.
+        let asksAboutPast = question.range(of: #"\b(19|20)\d{2}\b"#, options: .regularExpression) != nil
+            && !question.contains(String(Calendar.current.component(.year, from: Date())))
+        let newest = outcome.results.compactMap { parseDate($0.date) }.max()
+        let stale = newest.map { Date().timeIntervalSince($0) > 30 * 24 * 3600 } ?? true
+        if site == nil, !asksAboutPast, stale, news || SearchDecision.wantsArticles(question),
+           let recent = try? await searchWithFallback(query, news: true, site: nil, page: page, recent: "month") {
+            var seen = Set(recent.results.map(\.url))
+            outcome.results = recent.results + outcome.results.filter { seen.insert($0.url).inserted }
+            outcome.summary = recent.summary ?? outcome.summary
+        }
         // Page searches keep the provider's order: its best match is the page worth reading.
         // Asked for a site or for opinions: keep that order (forum threads are what was asked for).
         if !page, site == nil, !opinions { outcome.results = ranked(outcome.results) }
+        outcome.results = diversified(outcome.results)
         return outcome
     }
 
     /// The chosen provider first; if it fails (out of searches, bad key), each other provider
     /// that has a key, in the order Tavily, Firecrawl, You.com.
-    private static func searchWithFallback(_ query: String, news: Bool, site: String?, page: Bool) async throws -> SearchOutcome {
+    private static func searchWithFallback(_ query: String, news: Bool, site: String?, page: Bool, recent: String? = nil) async throws -> SearchOutcome {
         let order = [provider] + SearchProvider.allCases.filter { $0 != provider && !key(for: $0).isEmpty }
         var lastError: Error = WebSearchError.noKey(provider)
         for candidate in order {
             do {
-                return try await search(query, news: news, site: site, page: page, with: candidate)
+                return try await search(query, news: news, site: site, page: page, recent: recent, with: candidate)
             } catch {
                 lastError = error
             }
@@ -146,14 +175,14 @@ enum WebSearch {
         throw lastError
     }
 
-    private static func search(_ query: String, news: Bool, site: String?, page: Bool, with provider: SearchProvider) async throws -> SearchOutcome {
+    private static func search(_ query: String, news: Bool, site: String?, page: Bool, recent: String?, with provider: SearchProvider) async throws -> SearchOutcome {
         let key = key(for: provider)
         guard !key.isEmpty else { throw WebSearchError.noKey(provider) }
         let trimmed = String(query.prefix(380))
         switch provider {
-        case .tavily: return try await tavily(trimmed, news: news, site: site, page: page, key: key)
-        case .firecrawl: return SearchOutcome(results: try await firecrawl(trimmed, news: news, site: site, page: page, key: key), summary: nil)
-        case .you: return SearchOutcome(results: try await you(trimmed, site: site, page: page, key: key), summary: nil)
+        case .tavily: return try await tavily(trimmed, news: news, site: site, page: page, recent: recent, key: key)
+        case .firecrawl: return SearchOutcome(results: try await firecrawl(trimmed, news: news, site: site, page: page, recent: recent, key: key), summary: nil)
+        case .you: return SearchOutcome(results: try await you(trimmed, site: site, page: page, recent: recent, key: key), summary: nil)
         }
     }
 
@@ -166,7 +195,29 @@ enum WebSearch {
         "cbsnews.com", "abcnews.go.com", "wikipedia.org", "britannica.com", "nba.com", "nfl.com", "mlb.com",
         "nhl.com", "espn.com", "cbssports.com", "si.com", "theathletic.com", "apple.com", "who.int",
         "nature.com", "billboard.com", "variety.com", "hollywoodreporter.com", "theverge.com", "techcrunch.com",
+        "deadline.com", "latimes.com", "laist.com", "ktla.com", "nbclosangeles.com", "abc7.com", "eater.com",
+        "sfgate.com", "rollingstone.com", "pitchfork.com", "consumerreports.org", "rtings.com", "mayoclinic.org",
+        "clevelandclinic.org", "webmd.com", "arstechnica.com", "engadget.com", "9to5mac.com", "macrumors.com",
+        "bleacherreport.com", "axios.com", "politico.com", "pbs.org", "forbes.com", "businessinsider.com",
+        "investopedia.com",
     ]
+
+    /// Content farms and homework sites: dropped.
+    private static let farms = [
+        "answers.com", "ask.com", "ehow.com", "reference.com", "thenewsglory.com", "newsbreak.com",
+        "pinterest.com", "scribd.com", "coursehero.com", "chegg.com", "brainly.com",
+    ]
+
+    /// At most two results per site, so one site can't make up the whole answer; farms out.
+    static func diversified(_ results: [SearchResult]) -> [SearchResult] {
+        var perHost: [String: Int] = [:]
+        return results.filter { result in
+            let host = result.host
+            if farms.contains(where: { host == $0 || host.hasSuffix("." + $0) }) { return false }
+            perHost[host, default: 0] += 1
+            return perHost[host, default: 0] <= 2
+        }
+    }
 
     /// Opinions and reposts: kept, but after everything else.
     private static let lowHosts = [
@@ -207,7 +258,7 @@ enum WebSearch {
     }
 
     // POST https://api.tavily.com/search
-    private static func tavily(_ query: String, news: Bool, site: String?, page: Bool, key: String) async throws -> SearchOutcome {
+    private static func tavily(_ query: String, news: Bool, site: String?, page: Bool, recent: String?, key: String) async throws -> SearchOutcome {
         struct Body: Encodable {
             let query: String
             let topic: String
@@ -217,6 +268,7 @@ enum WebSearch {
             var include_published_date = true
             var include_domains: [String]?
             var include_raw_content: String?
+            var time_range: String?
         }
         struct Response: Decodable {
             struct Item: Decodable {
@@ -238,6 +290,7 @@ enum WebSearch {
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         var body = Body(query: query, topic: news ? "news" : "general")
         if let site { body.include_domains = [site] }
+        body.time_range = recent
         if page {
             body.max_results = 4
             body.include_raw_content = "markdown"
@@ -292,7 +345,7 @@ enum WebSearch {
 
     // POST https://api.firecrawl.dev/v2/search
     // Web results carry `description`; news results carry `snippet` and `date` (e.g. "2 days ago").
-    private static func firecrawl(_ query: String, news: Bool, site: String?, page: Bool, key: String) async throws -> [SearchResult] {
+    private static func firecrawl(_ query: String, news: Bool, site: String?, page: Bool, recent: String?, key: String) async throws -> [SearchResult] {
         struct Format: Encodable { var type = "markdown" }
         struct Scrape: Encodable { var formats = [Format()] }
         struct Body: Encodable {
@@ -302,6 +355,7 @@ enum WebSearch {
             var country = "US"
             var includeDomains: [String]?
             var scrapeOptions: Scrape?
+            var tbs: String?
         }
         struct Response: Decodable {
             struct Item: Decodable {
@@ -327,6 +381,7 @@ enum WebSearch {
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         var body = Body(query: query, sources: news ? ["news", "web"] : ["web"])
         if let site { body.includeDomains = [site] }
+        if let recent { body.tbs = recent == "week" ? "qdr:w" : "qdr:m" }
         if page {
             // Each scraped page costs extra credits, so only the top two.
             body.limit = 2
@@ -348,13 +403,14 @@ enum WebSearch {
     // POST https://ydc-index.io/v1/search (header X-API-Key). Checked against You.com's docs:
     // results.web[] has url, title, description, page_age; page text comes back under `contents`
     // when `extraction` is asked for. Older responses had `snippets`, so both are read.
-    private static func you(_ query: String, site: String?, page: Bool, key: String) async throws -> [SearchResult] {
+    private static func you(_ query: String, site: String?, page: Bool, recent: String?, key: String) async throws -> [SearchResult] {
         struct Extraction: Encodable { let extraction_mode: String }
         struct Body: Encodable {
             let query: String
             var count = 6
             var include_domains: [String]?
             var extraction: Extraction?
+            var freshness: String?
         }
         struct Response: Decodable {
             struct Results: Decodable {
@@ -388,6 +444,7 @@ enum WebSearch {
         request.setValue(key, forHTTPHeaderField: "X-API-Key")
         var body = Body(query: query, extraction: Extraction(extraction_mode: page ? "full_page" : "highlights"))
         if let site { body.include_domains = [site] }
+        body.freshness = recent
         request.httpBody = try JSONEncoder().encode(body)
         let data = try await send(request)
         let response = try JSONDecoder().decode(Response.self, from: data)
@@ -457,26 +514,31 @@ enum WebSearch {
         // Fewer, shorter results read faster. When pages were fetched, only the best one is sent
         // in full (cleaned of links, images and menus); the rest stay as short snippets.
         let config = RemoteConfig.current
-        let count = min(max(config.maxResults ?? 4, 1), 8)
-        let pageIndex = results.prefix(count).firstIndex { ($0.content?.count ?? 0) > 400 }
+        let count = min(max(config.maxResults ?? 5, 1), 8)
+        // The first two results with page text are read in full (articles for why/how questions,
+        // the recipe or scoreboard page otherwise).
+        let pages = Array(results.prefix(count).enumerated()
+            .filter { ($0.element.content?.count ?? 0) > 400 }.map(\.offset).prefix(2))
+        let pageLimit = pages.count > 1 ? min(config.pageChars ?? 3000, 2500) : (config.pageChars ?? 3000)
         for (index, result) in results.prefix(count).enumerated() {
-            let date = result.date.map { " (published \($0))" } ?? ""
-            lines.append("[\(index + 1)] \(result.title)\(date)")
-            if index == pageIndex, let content = result.content {
-                lines.append(cleanPage(content, limit: config.pageChars ?? 3000))
+            let date = result.date.map { ", published \($0)" } ?? ""
+            lines.append("[\(index + 1)] \(result.title) (\(result.host)\(date))")
+            if pages.contains(index), let content = result.content {
+                lines.append(cleanPage(content, limit: pageLimit))
             } else {
                 lines.append(String(result.snippet.prefix(config.snippetChars ?? 400)))
             }
             lines.append("")
         }
-        lines.append("Go with what the newest reliable sources agree on. When results disagree, the newest one is correct: older ones may describe something still in progress that has since finished.")
+        lines.append("Go with what the newest reliable sources agree on. When results disagree, the newest one is usually correct: older ones may describe something still in progress that has since finished.")
+        lines.append("If reliable sources genuinely disagree on something that matters to the answer, say so in one short sentence, naming the sources (e.g. \"ESPN says X; newer reports say Y\").")
         lines.append(detailed
             ? "Answer the question below from these results in full detail: the important specifics, organized clearly."
             : "Answer the question below from these results, in one to three sentences.")
         lines.append("If it asks for scores or results: list every game you find, one per line (winner first with the score), not just one.")
         lines.append("If it asks for a recipe, steps or instructions: pick the single best result that has the full page text and give its complete recipe or steps (ingredients with amounts, then numbered steps). Don't summarize or compare several options.")
         lines += RemoteConfig.current.answerRules ?? []
-        lines.append("No citation markers and no notes about sources. If they don't answer it, say so in one sentence.")
+        lines.append("No citation markers. Never mention \"search results\" or \"the provided sources\": just answer. If they don't answer it, say in one sentence that you couldn't find it, and what you did find if it's close.")
         return lines.joined(separator: "\n")
     }
 }

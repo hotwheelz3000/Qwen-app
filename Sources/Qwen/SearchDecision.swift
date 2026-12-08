@@ -50,6 +50,25 @@ enum SearchDecision {
         return (pageWords + RemoteConfig.lowercased(RemoteConfig.current.pageWords)).contains { lower.contains($0) }
     }
 
+    /// "Why / how / what happened" questions are answered from whole articles, not previews.
+    static func wantsArticles(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        return trimmed.range(of: #"(?i)^(why|how (did|come|does|do|is|are|was)|what happened|what's going on|explain)\b"#,
+                             options: .regularExpression) != nil
+            || trimmed.range(of: #"(?i)\bwhy (is|are|did|was|were|does)\b"#, options: .regularExpression) != nil
+    }
+
+    private static let localWords = [
+        "near me", "nearby", "around me", "open now", "open today", "closest", "in town", "delivery", "hours",
+        "is it open", "still open", "local",
+    ]
+
+    /// Asks about something nearby: the search adds the city from Memory.
+    static func wantsLocal(_ text: String) -> Bool {
+        let lower = text.lowercased()
+        return localWords.contains { lower.contains($0) }
+    }
+
     /// Phrases that ask for a search outright.
     private static let searchPhrases = [
         "search", "look up", "lookup", "google", "online", "on the web", "from the web", "the internet",
