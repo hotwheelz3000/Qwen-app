@@ -240,12 +240,6 @@ enum LlamaClient {
         return request
     }
 
-    /// A short non-streaming question with a yes/no answer; nil if the server didn't answer.
-    static func yesNo(system: String, user: String, away: Bool) async -> Bool? {
-        guard let answer = await complete(system: system, user: user, maxTokens: 3, away: away) else { return nil }
-        return answer.lowercased().contains("yes")
-    }
-
     /// Turns a question into a short search query, the way a person searches: a few specific
     /// words, typos fixed, the year added for recent things. nil if the server didn't answer.
     static func searchQuery(for question: String, away: Bool) async -> String? {

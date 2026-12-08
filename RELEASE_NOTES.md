@@ -1,1 +1,1 @@
-Always search (most current answers) is on by default; turn it off in Settings → Web search for faster replies. Update Mac now button in Settings → Server.
+Cleanup: README brought up to date, unused code and a template leftover removed. Fixes: two update taps at once can't collide; "rain at night" no longer looks for a city called Night.

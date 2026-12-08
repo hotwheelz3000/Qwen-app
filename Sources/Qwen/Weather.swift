@@ -41,7 +41,8 @@ enum Weather {
                 }
                 candidate = candidate.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
                 let words = ["the", "the morning", "the afternoon", "the evening", "the week", "the weekend",
-                             "a", "my area", "here", "my city", "town"]
+                             "a", "my area", "here", "my city", "town", "night", "the night", "noon", "work",
+                             "home", "school", "the moment", "general", "a bit", "an hour", "the day"]
                 if !candidate.isEmpty, !words.contains(candidate.lowercased()) {
                     place = candidate
                     break

@@ -6,9 +6,9 @@ An iPhone chat app for the local model running on my iMac with [llama-mc](https:
 
 - Opens on a greeting with the message box ready; the chat starts on the first send. The pencil button starts a new chat, the menu button lists past chats (tap to open, swipe to delete).
 - Chats with the server's OpenAI-style API (`/v1/chat/completions`) and streams replies as they're written. The send button turns into Stop while a reply comes in.
-- Replies show formatted: headings, lists, quotes and code blocks (with a Copy button). Under each reply: copy, and retry on the last one.
-- Web search on every question except writing jobs and small talk, so answers are never from out-of-date memory. Older rule, kept in code: search for anything about how things are now or anything specific (people, products, places, recipes), skip only timeless facts, math, writing and small talk; when unclear, a quick yes/no from the model, and when in doubt, search. Naming a website searches only that site, with or without ".com" ("on Reddit", "reviews on Yelp"); reviews, recommendations and "worth it" questions also read Reddit threads; recipes and steps fetch the full page. Short follow-ups ("from the web", "what about X") search together with the previous question. Providers: Tavily first, then Firecrawl, then You.com, whichever has a key. A sources pill under the reply lists the results. Off switch in Settings. Today's date is always sent, so the model doesn't assume its training year.
-- Scores come straight from ESPN's scoreboard feed (NBA, WNBA, NFL, MLB, NHL, college football and basketball): every game, exact, in about a second, no Mac needed. If the feed fails, web search answers instead.
+- Replies show formatted: headings, lists, quotes and code blocks (with a Copy button). Under each reply: copy, read aloud, and retry on the last one.
+- Web search: with **Always search** on (the default), every question checks the web first except writing jobs and small talk; off, it searches only when a question looks like it needs current info (names, news, events, prices). Questions about something that happened (closing, traded, died, lawsuit…) search the news first. Naming a site searches only that site, with or without ".com" ("on Reddit", "reviews on Yelp"); reviews and "best…" questions also read Reddit threads; recipes and steps fetch the full page. Short follow-ups ("from the web", "what about X") search together with the previous question unless they name their own subject. Providers: Tavily, then Firecrawl, then You.com, whichever has a key. A sources pill under the reply lists the results. Today's date is always sent.
+- Scores come straight from ESPN's scoreboard feed (NBA, WNBA, NFL, MLB, NHL, college football and basketball): every game, exact, in about a second, no Mac needed, with top scorers / rebounds / assists when asked. Player questions ("how many points did Steph Curry score tonight") read ESPN's box scores and name the game. If ESPN fails, web search answers instead.
 - Settings file on GitHub (`config/app.json`): extra search words, prompt lines and limits, read at launch, so small tweaks need no new build.
 - Brain on the Mac (`mac/brain.js`, port 8083): once the Mac installer has run, search, model choice and prompts happen on the Mac, and `mac/update.sh` pulls fixes from GitHub at login and every 6 hours, so most changes need no new build. Until then (or whenever the brain doesn't answer) the app does it all itself.
 - More instant free sources: currency (Frankfurter / ECB rates), dictionary (Free Dictionary API), US holidays (Nager.Date plus common observances), TV episodes and tonight's schedule (TVmaze), latest releases and "who sings" (iTunes Search), short Wikipedia summaries for "who is / what is".
@@ -40,18 +40,21 @@ curl -fsSL https://raw.githubusercontent.com/hotwheelz3000/Qwen-app/main/mac/ins
 ```
 
 - `com.hotwheelz3000.qwen-server` runs `~/.qwen-app/start-server.sh`: the smart model, Qwen3.5 9B (thinking off), on port 8080.
-- `com.hotwheelz3000.qwen-fast` runs `~/.qwen-app/start-fast.sh`: the fast model, Qwen3 4B, fully on the GPU, on port 8082.
-- Both start at login (the 9B 15 seconds after the 4B, so the 4B gets the GPU). Edit models or flags in those scripts.
-- `com.hotwheelz3000.qwen-control` runs `~/.qwen-app/control.js` with Node on port 8081. The app uses it for Start / Stop / Restart (both models) (Settings, and a Start button on the home screen when the server is stopped). It needs the same key as the server and can only run those three launchctl commands.
-- Logs: `~/Library/Logs/qwen-server.log`, `~/Library/Logs/qwen-control.log`.
-- Remove both: `curl -fsSL https://raw.githubusercontent.com/hotwheelz3000/Qwen-app/main/mac/uninstall.sh | sh`
+- `com.hotwheelz3000.qwen-fast` runs `~/.qwen-app/start-fast.sh`: the fast model, Qwen3 4B, on the CPU with every physical core (the 9B keeps the 4 GB GPU), on port 8082.
+- Both start at login (the 9B 15 seconds after the 4B). Edit models or flags in those scripts.
+- `com.hotwheelz3000.qwen-control` runs `~/.qwen-app/control.js` with Node on port 8081. The app uses it for Start / Stop / Restart (both models) (Settings, and a Start button on the home screen when the server is stopped). It also runs the updater for **Update Mac now**. It needs the same key as the server and can only run those launchctl commands and `update.sh`.
+- `com.hotwheelz3000.qwen-brain` runs `~/.qwen-app/brain.js` on port 8083 (search, model choice, prompts; keeps the Mac awake while plugged in).
+- `com.hotwheelz3000.qwen-update` runs `~/.qwen-app/update.sh` at login and every 6 hours: downloads newer scripts from `main`, checks they parse, swaps them in and restarts only what changed.
+- Logs: `~/Library/Logs/qwen-server.log`, `qwen-fast.log`, `qwen-control.log`, `qwen-brain.log`, `qwen-update.log`.
+- Remove everything: `curl -fsSL https://raw.githubusercontent.com/hotwheelz3000/Qwen-app/main/mac/uninstall.sh | sh`
 
 The app uses plain `http` on the home network, allowed by `NSAllowsLocalNetworking` in `Qwen-Info.plist`. iOS asks for Local Network permission the first time; allow it.
 
 ## Files
 
 - `Sources/Qwen/`: `QwenApp.swift` (entry, colors), `ContentView.swift` (top bar), `ChatView.swift` (messages, greeting, composer), `MarkdownView.swift` (reply formatting), `HistoryView.swift` (chat list), `SettingsView.swift`, `Theme.swift` (palette, accent colors), `ChatStore.swift` (chats, streaming, saving), `LlamaClient.swift` (API calls), `ServerSettings.swift`, `WebSearch.swift` (Tavily / Firecrawl / You.com), `Voice.swift` (read aloud, dictation), `Sports.swift` (ESPN scores), `Weather.swift` (forecast), `Memory.swift`, `Converter.swift` (units, time zones), `Instant.swift` (free sources), `RemoteConfig.swift` (settings file), `SearchDecision.swift` (when to search), `ModelRouter.swift` (fast or smart model), `Calculator.swift` (plain math), `Models.swift`.
-- `mac/`: `install.sh`, `uninstall.sh`, `start-server.sh`, `control.js` (the Mac side).
+- `mac/`: `install.sh`, `uninstall.sh`, `start-server.sh`, `start-fast.sh`, `control.js`, `brain.js`, `update.sh` (the Mac side).
+- `config/app.json`: settings the app reads from GitHub at launch (extra search words, prompt lines, limits, ESPN and brain on/off).
 - `Qwen-Info.plist`: shown name, version, network settings.
 - `Resources/AppIcon.png`: the app icon (1024x1024), set as `iconPath` in `xtool.yml`.
 - `.github/workflows/build-ipa.yml`: builds the IPA on every push; `main` publishes the `latest` release.

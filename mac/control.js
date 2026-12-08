@@ -107,6 +107,8 @@ const actions = { '/start': start, '/stop': stop, '/restart': restart };
 
 // "Update Mac now" in the app: run the updater (the same one that runs every 6 hours) and report
 // which files changed and the brain's version afterwards.
+let updating = false;
+
 function runUpdate() {
   const script = path.join(os.homedir(), '.qwen-app', 'update.sh');
   const env = {
@@ -151,7 +153,11 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, await status());
     }
     if (req.method === 'POST' && url === '/update') {
-      const result = await runUpdate();
+      // One update at a time (two taps, or the 6-hourly run starting at the same moment).
+      if (updating) return send(res, 409, { error: 'An update is already running.' });
+      updating = true;
+      let result;
+      try { result = await runUpdate(); } finally { updating = false; }
       const version = await brainVersion();
       console.log(new Date().toISOString(), '/update', result.updated.join(', ') || 'up to date');
       return send(res, 200, { ...result, brainVersion: version });

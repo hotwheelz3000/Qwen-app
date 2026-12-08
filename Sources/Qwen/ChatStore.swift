@@ -158,6 +158,8 @@ final class ChatStore {
             if let skipped = result.skipped, !skipped.isEmpty { message += " Skipped: " + skipped.joined(separator: "; ") }
             updateMessage = message
             await refreshStatus()
+        } catch LlamaError.http(409, _) {
+            updateMessage = "An update is already running on your Mac. Try again in a minute."
         } catch LlamaError.http(404, _) {
             updateMessage = "Your Mac's helper doesn't have this button yet. It updates itself within 6 hours (or run sh ~/.qwen-app/update.sh once on the Mac)."
         } catch {
