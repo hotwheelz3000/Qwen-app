@@ -1,1 +1,1 @@
-More instant answers from free sources: currency ("100 dollars in euros"), dictionary ("define ephemeral"), holidays ("when is Memorial Day"), TV ("next episode of Severance", "what's on TV tonight"), music ("latest album by SZA", "who sings Golden"), Wikipedia ("who is Ada Lovelace"). Soccer, F1 and UFC scores from ESPN. Weather now adds sunrise, sunset, UV and air quality.
+Faster: no more pause to decide whether to search (a quick guess replaces it), and the fast model now uses every core on your Mac (arrives on the Mac by itself).

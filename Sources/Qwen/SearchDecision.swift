@@ -147,16 +147,32 @@ enum SearchDecision {
 
     static func needsSearch(_ text: String, away: Bool) async -> Bool {
         if let decided = fromKeywords(text) { return decided }
-        // Same rule Claude uses: search for anything about how things are now, or anything specific
-        // enough that memory could be wrong; skip only timeless knowledge. When in doubt, search.
-        let system = """
-        You decide whether answering a message needs a web search. Answer yes for: anything about the \
-        current state of the world (who holds a role, prices, scores, news, laws, what exists now, latest \
-        versions), specific products, people, places, businesses, websites, events, recipes or reviews, and \
-        anything you are not certain of. Answer no only for timeless knowledge (definitions, how something \
-        works, settled history, science, math) and for writing or chat. When in doubt, answer yes. \
-        Reply with only yes or no.
-        """
-        return await LlamaClient.yesNo(system: system, user: String(text.prefix(600)), away: away) ?? true
+        // No model check (it cost 2-5 s): a quick guess with Claude's rule instead. Something specific
+        // (a name, a number, a product, a place) may have changed, so search; timeless questions,
+        // writing and chat don't.
+        return quickGuess(text)
+    }
+
+    private static let timelessStarts = [
+        "explain", "how does", "how do", "how can", "why ", "what is a ", "what is an ", "what's a ", "define",
+        "tell me a", "joke", "hi", "hey", "hello", "help me", "can you", "could you", "give me", "make ",
+        "write", "list ", "ideas", "thank",
+    ]
+    private static let specificWords = [
+        "price", "cost", "open", "near", "review", "recipe", "buy", "best", "cheapest", "hours", "address",
+        "phone number", "release", "tickets", "where to", "where can",
+    ]
+
+    static func quickGuess(_ text: String) -> Bool {
+        let lower = text.lowercased().trimmingCharacters(in: .whitespaces)
+        if specificWords.contains(where: { lower.contains($0) }) { return true }
+        if timelessStarts.contains(where: { lower.hasPrefix($0) }) { return false }
+        if text.rangeOfCharacter(from: .decimalDigits) != nil { return true }
+        // A capitalized word after the first one is usually a name: a person, place, team or product.
+        let words = text.split(whereSeparator: { $0.isWhitespace || $0 == "\n" }).dropFirst()
+        return words.contains { word in
+            guard let first = word.first, first.isUppercase, word != "I", !word.hasPrefix("I'") else { return false }
+            return word.count > 1
+        }
     }
 }

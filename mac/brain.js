@@ -17,7 +17,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-const VERSION = '3';
+const VERSION = '4';
 const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
 const SMART = 'http://127.0.0.1:8080';
 const FAST = 'http://127.0.0.1:8082';
@@ -93,16 +93,26 @@ function fromKeywords(text) {
   return null;
 }
 
+// No model check (it cost 2-5 s): a quick guess with Claude's rule instead. Something specific
+// (a name, a number, a product, a place) may have changed, so search; timeless questions,
+// writing and chat don't.
+const TIMELESS_STARTS = ['explain', 'how does', 'how do', 'how can', 'why ', 'what is a ', 'what is an ',
+  "what's a ", 'define', 'tell me a', 'joke', 'hi', 'hey', 'hello', 'help me', 'can you', 'could you', 'give me',
+  'make ', 'write', 'list ', 'ideas', 'thank'];
+const SPECIFIC_WORDS = ['price', 'cost', 'open', 'near', 'review', 'recipe', 'buy', 'best', 'cheapest', 'hours',
+  'address', 'phone number', 'release', 'tickets', 'where to', 'where can'];
+
+function quickGuess(text) {
+  const lower = text.toLowerCase().trim();
+  if (SPECIFIC_WORDS.some((w) => lower.includes(w))) return true;
+  if (TIMELESS_STARTS.some((w) => lower.startsWith(w))) return false;
+  if (/\d/.test(text)) return true;
+  return text.split(/\s+/).slice(1).some((w) => /^[A-Z]/.test(w) && w.length > 1 && w !== 'I' && !w.startsWith("I'"));
+}
+
 async function needsSearch(text) {
   const decided = fromKeywords(text);
-  if (decided !== null) return decided;
-  const system = 'You decide whether answering a message needs a web search. Answer yes for: anything about the '
-    + 'current state of the world (who holds a role, prices, scores, news, laws, what exists now, latest versions), '
-    + 'specific products, people, places, businesses, websites, events, recipes or reviews, and anything you are '
-    + 'not certain of. Answer no only for timeless knowledge (definitions, how something works, settled history, '
-    + 'science, math) and for writing or chat. When in doubt, answer yes. Reply with only yes or no.';
-  const answer = await complete(system, text.slice(0, 600), 3);
-  return answer === null ? true : answer.toLowerCase().includes('yes');
+  return decided !== null ? decided : quickGuess(text);
 }
 
 function searchQuestion(messages) {
