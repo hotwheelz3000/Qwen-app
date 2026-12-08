@@ -1,1 +1,1 @@
-Update Mac now: a button in Settings (under Server) gets the latest fixes onto your Mac right away, from anywhere. Questions about things that happened (closings, trades, deaths, lawsuits…) now search the news first, so answers are current.
+Answers now always check the web first (except writing jobs and small talk), so they're current. Includes the Update Mac now button.

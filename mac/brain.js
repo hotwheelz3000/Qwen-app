@@ -17,7 +17,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-const VERSION = '6';
+const VERSION = '7';
 const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
 const SMART = 'http://127.0.0.1:8080';
 const FAST = 'http://127.0.0.1:8082';
@@ -115,7 +115,18 @@ function quickGuess(text) {
   return /\d/.test(text);
 }
 
+// Always search, so answers never come from the model's out-of-date memory, except for writing
+// jobs and small talk, where the web adds nothing.
+const CHAT_STARTS = ['write', 'rewrite', 'translate', 'proofread', 'reword', 'summarize', 'poem', 'story',
+  'tell me a joke', 'joke', 'brainstorm', 'draft', 'hi', 'hey', 'hello', 'good morning', 'good night',
+  'how are you', 'thank'];
+
 async function needsSearch(text) {
+  const lower = text.toLowerCase().trim();
+  return !CHAT_STARTS.some((w) => lower === w || lower.startsWith(`${w} `) || lower.startsWith(`${w},`));
+}
+
+async function needsSearchSelective(text) {
   const decided = fromKeywords(text);
   if (decided !== null) return decided;
   // Something happened (closing, died, traded…): always look up the latest.
