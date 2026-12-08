@@ -1,0 +1,251 @@
+import Foundation
+
+/// Weather straight from Open-Meteo (free, no key): today, tonight, tomorrow, a weekday, the
+/// weekend or the week, for the city named in the question or the one in Memory. About a second,
+/// no model involved. Fahrenheit and mph.
+enum Weather {
+    private static let triggers = [
+        "weather", "forecast", "rain", "raining", "snow", "temperature", "how hot", "how cold", "umbrella",
+        "sunny", "cloudy", "windy", "humid", "degrees outside", "jacket",
+    ]
+
+    struct Ask: Sendable {
+        let place: String?
+        /// Days from today: 0 today, 1 tomorrow; several for "weekend" or "week".
+        let days: [Int]
+        let label: String
+    }
+
+    static func ask(in question: String) -> Ask? {
+        let lower = question.lowercased()
+        // Whole words only: "rain" must not match "brain" or "train".
+        guard triggers.contains(where: { lower.range(of: #"\b\#($0)\b"#, options: .regularExpression) != nil })
+        else { return nil }
+        // "rain" in a song title or "snow" in a name is rare enough; skip obvious non-weather asks.
+        for skip in ["song", "lyrics", "movie", "album", "recipe"] where lower.contains(skip) { return nil }
+
+        var place: String?
+        let pattern = #"(?i)\b(?:in|for|at|near)\s+([A-Za-z][A-Za-z .'\-]*(?:,\s*[A-Za-z .]+)?)"#
+        if let regex = try? NSRegularExpression(pattern: pattern) {
+            let matches = regex.matches(in: question, range: NSRange(question.startIndex..., in: question))
+            for match in matches.reversed() {
+                guard let range = Range(match.range(at: 1), in: question) else { continue }
+                var candidate = String(question[range])
+                // Cut off trailing time words: "in Chicago tomorrow" → "Chicago".
+                for stop in [" today", " tonight", " tomorrow", " this", " next", " on ", " right now", " now",
+                             " over", " during", " later"] {
+                    if let cut = candidate.lowercased().range(of: stop) {
+                        candidate = String(candidate[..<cut.lowerBound])
+                    }
+                }
+                candidate = candidate.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+                let words = ["the", "the morning", "the afternoon", "the evening", "the week", "the weekend",
+                             "a", "my area", "here", "my city", "town"]
+                if !candidate.isEmpty, !words.contains(candidate.lowercased()) {
+                    place = candidate
+                    break
+                }
+            }
+        }
+
+        let calendar = Calendar.current
+        let weekday = calendar.component(.weekday, from: Date()) // 1 Sunday ... 7 Saturday
+        var days = [0]
+        var label = "Today"
+        if lower.contains("tonight") {
+            label = "Tonight"
+        } else if lower.contains("tomorrow") {
+            days = [1]
+            label = "Tomorrow"
+        } else if lower.contains("weekend") {
+            let toSaturday = (7 - weekday + 7) % 7
+            days = weekday == 1 ? [0] : [toSaturday, toSaturday + 1]
+            label = "This weekend"
+        } else if lower.contains("week") || lower.contains("7 day") || lower.contains("seven day") {
+            days = Array(0..<7)
+            label = "This week"
+        } else {
+            let names = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+            if let index = names.firstIndex(where: { lower.contains($0) }) {
+                let ahead = (index + 1 - weekday + 7) % 7
+                days = [ahead]
+                label = names[index].capitalized
+            }
+        }
+        return Ask(place: place, days: days, label: label)
+    }
+
+    struct Answer: Sendable {
+        let text: String
+        let source: SearchResult
+    }
+
+    /// The forecast, or a short note asking for a city. nil when the feeds can't be read.
+    static func answer(_ ask: Ask) async -> Answer? {
+        let source = SearchResult(title: "Open-Meteo forecast", url: "https://open-meteo.com", snippet: "", date: nil)
+        guard let placeName = ask.place ?? (Memory.city.isEmpty ? nil : Memory.city) else {
+            return Answer(
+                text: "Which city? Ask \"weather in Chicago\", or say \"remember I live in Chicago\" once and I'll use it from then on.",
+                source: source
+            )
+        }
+        guard let spot = await locate(placeName) else {
+            return Answer(text: "I couldn't find \"\(placeName)\". Try the city name, like \"Austin, TX\".", source: source)
+        }
+
+        struct Forecast: Decodable {
+            struct Current: Decodable {
+                let temperature_2m: Double?
+                let apparent_temperature: Double?
+                let weather_code: Int?
+                let wind_speed_10m: Double?
+            }
+            struct Daily: Decodable {
+                let time: [String]?
+                let weather_code: [Int?]?
+                let temperature_2m_max: [Double?]?
+                let temperature_2m_min: [Double?]?
+                let precipitation_probability_max: [Int?]?
+            }
+            let current: Current?
+            let daily: Daily?
+        }
+        var parts = URLComponents(string: "https://api.open-meteo.com/v1/forecast")
+        parts?.queryItems = [
+            .init(name: "latitude", value: String(spot.latitude)),
+            .init(name: "longitude", value: String(spot.longitude)),
+            .init(name: "current", value: "temperature_2m,apparent_temperature,weather_code,wind_speed_10m"),
+            .init(name: "daily", value: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"),
+            .init(name: "temperature_unit", value: "fahrenheit"),
+            .init(name: "wind_speed_unit", value: "mph"),
+            .init(name: "timezone", value: "auto"),
+            .init(name: "forecast_days", value: "8"),
+        ]
+        guard let url = parts?.url,
+              let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let forecast = try? JSONDecoder().decode(Forecast.self, from: data),
+              let daily = forecast.daily, let dates = daily.time
+        else { return nil }
+
+        let link = SearchResult(
+            title: "Open-Meteo forecast for \(spot.label)", url: "https://open-meteo.com", snippet: "", date: nil
+        )
+        var lines: [String] = []
+        if ask.days == [0], let now = forecast.current, let temp = now.temperature_2m {
+            var line = "Now: \(describe(now.weather_code)), \(Int(temp.rounded()))°"
+            if let feels = now.apparent_temperature, abs(feels - temp) >= 3 { line += " (feels like \(Int(feels.rounded()))°)" }
+            if let wind = now.wind_speed_10m, wind >= 12 { line += ", wind \(Int(wind.rounded())) mph" }
+            lines.append(line + ".")
+        }
+        for day in ask.days where day < dates.count {
+            let high = daily.temperature_2m_max?[safe: day].flatMap { $0 }.map { "high \(Int($0.rounded()))°" }
+            let low = daily.temperature_2m_min?[safe: day].flatMap { $0 }.map { "low \(Int($0.rounded()))°" }
+            let rain = daily.precipitation_probability_max?[safe: day].flatMap { $0 }.map { "\($0)% chance of rain" }
+            let sky = describe(daily.weather_code?[safe: day].flatMap { $0 })
+            let details = [sky, high, low, rain].compactMap { $0 }.joined(separator: ", ")
+            if ask.days.count > 1 || ask.label != "Today" && ask.label != "Tonight" {
+                lines.append("- **\(dayName(dates[day], offset: day))**: \(details)")
+            } else {
+                lines.append("Today: \(details).")
+            }
+        }
+        let title = "**\(spot.label) · \(ask.label)**"
+        return Answer(text: title + "\n\n" + lines.joined(separator: "\n"), source: link)
+    }
+
+    private struct Spot {
+        let latitude: Double
+        let longitude: Double
+        let label: String
+    }
+
+    /// Open-Meteo's place search. "Austin, TX" searches "Austin" and prefers the matching state.
+    private static func locate(_ place: String) async -> Spot? {
+        struct Results: Decodable {
+            struct Place: Decodable {
+                let name: String
+                let latitude: Double
+                let longitude: Double
+                let admin1: String?
+                let country_code: String?
+            }
+            let results: [Place]?
+        }
+        let pieces = place.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let name = pieces.first, !name.isEmpty else { return nil }
+        let region = pieces.count > 1 ? pieces[1].lowercased() : nil
+        var parts = URLComponents(string: "https://geocoding-api.open-meteo.com/v1/search")
+        parts?.queryItems = [.init(name: "name", value: name), .init(name: "count", value: "10"),
+                             .init(name: "language", value: "en")]
+        guard let url = parts?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let found = try? JSONDecoder().decode(Results.self, from: data).results, !found.isEmpty
+        else { return nil }
+        let pick = found.first { candidate in
+            guard let region else { return false }
+            let admin = candidate.admin1?.lowercased() ?? ""
+            return admin.hasPrefix(region) || stateAbbreviations[region] == admin
+                || candidate.country_code?.lowercased() == region
+        } ?? found.first { $0.country_code == "US" } ?? found[0]
+        let suffix = pick.country_code == "US" ? (pick.admin1.flatMap { abbreviation(for: $0) } ?? pick.admin1) : pick.country_code
+        return Spot(latitude: pick.latitude, longitude: pick.longitude,
+                    label: [pick.name, suffix].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    private static func dayName(_ iso: String, offset: Int) -> String {
+        if offset == 0 { return "Today" }
+        if offset == 1 { return "Tomorrow" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        guard let date = formatter.date(from: iso) else { return iso }
+        return date.formatted(.dateTime.weekday(.wide))
+    }
+
+    /// WMO weather codes in plain words.
+    private static func describe(_ code: Int?) -> String {
+        switch code {
+        case 0: "Clear"
+        case 1: "Mostly clear"
+        case 2: "Partly cloudy"
+        case 3: "Cloudy"
+        case 45, 48: "Foggy"
+        case 51, 53, 55, 56, 57: "Drizzle"
+        case 61, 63, 66: "Rain"
+        case 65, 67: "Heavy rain"
+        case 71, 73, 77: "Snow"
+        case 75: "Heavy snow"
+        case 80, 81: "Showers"
+        case 82: "Heavy showers"
+        case 85, 86: "Snow showers"
+        case 95: "Thunderstorms"
+        case 96, 99: "Thunderstorms with hail"
+        default: "—"
+        }
+    }
+
+    private static let states: [String: String] = [
+        "alabama": "AL", "alaska": "AK", "arizona": "AZ", "arkansas": "AR", "california": "CA", "colorado": "CO",
+        "connecticut": "CT", "delaware": "DE", "florida": "FL", "georgia": "GA", "hawaii": "HI", "idaho": "ID",
+        "illinois": "IL", "indiana": "IN", "iowa": "IA", "kansas": "KS", "kentucky": "KY", "louisiana": "LA",
+        "maine": "ME", "maryland": "MD", "massachusetts": "MA", "michigan": "MI", "minnesota": "MN",
+        "mississippi": "MS", "missouri": "MO", "montana": "MT", "nebraska": "NE", "nevada": "NV",
+        "new hampshire": "NH", "new jersey": "NJ", "new mexico": "NM", "new york": "NY", "north carolina": "NC",
+        "north dakota": "ND", "ohio": "OH", "oklahoma": "OK", "oregon": "OR", "pennsylvania": "PA",
+        "rhode island": "RI", "south carolina": "SC", "south dakota": "SD", "tennessee": "TN", "texas": "TX",
+        "utah": "UT", "vermont": "VT", "virginia": "VA", "washington": "WA", "west virginia": "WV",
+        "wisconsin": "WI", "wyoming": "WY", "district of columbia": "DC",
+    ]
+
+    /// "tx" → "texas", for matching "Austin, TX".
+    private static let stateAbbreviations: [String: String] = Dictionary(
+        uniqueKeysWithValues: states.map { ($0.value.lowercased(), $0.key) }
+    )
+
+    private static func abbreviation(for state: String) -> String? { states[state.lowercased()] }
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
+}

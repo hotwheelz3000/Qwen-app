@@ -132,7 +132,8 @@ enum LlamaClient {
             messages: history.map { .init(role: $0.role.rawValue, content: $0.content) },
             qwen: Options(
                 searchAuto: WebSearch.autoEnabled, forceSmart: forceSmart,
-                systemPrompt: ServerSettings.systemPrompt,
+                systemPrompt: [Memory.promptLine, ServerSettings.systemPrompt]
+                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n"),
                 reuse: reuse.map { Reuse(sources: $0.results, summary: $0.summary) }
             )
         )
@@ -196,6 +197,7 @@ enum LlamaClient {
             "This app searches the web for you when a question needs it. Never say you can't browse or access the internet. If you don't know something, say so in one sentence.",
         ]
         system += RemoteConfig.current.systemLines ?? []
+        if let memory = Memory.promptLine { system.append(memory) }
         if !ServerSettings.systemPrompt.isEmpty { system.append(ServerSettings.systemPrompt) }
         var messages: [RequestBody.Message] = [.init(role: "system", content: system.joined(separator: "\n\n"))]
         messages += history.map { .init(role: $0.role.rawValue, content: $0.content) }

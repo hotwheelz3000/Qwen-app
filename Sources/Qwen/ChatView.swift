@@ -384,22 +384,22 @@ struct SourcesList: View {
 /// Three level-meter bars that rise and fall while Qwen works. Reduce Motion shows them still.
 struct ThinkingDots: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var animating = false
 
+    // Driven by the clock, not a repeating animation: those stop whenever the list redraws
+    // (every streamed word or status change), which left the bars frozen.
     var body: some View {
-        HStack(alignment: .bottom, spacing: 3) {
-            ForEach(0..<3, id: \.self) { index in
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(.tint)
-                    .frame(width: 4, height: animating ? 14 : 5)
-                    .animation(
-                        reduceMotion ? nil : .easeInOut(duration: 0.42).repeatForever().delay(Double(index) * 0.14),
-                        value: animating
-                    )
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { context in
+            let time = context.date.timeIntervalSinceReferenceDate
+            HStack(alignment: .bottom, spacing: 3) {
+                ForEach(0..<3, id: \.self) { index in
+                    let phase = (sin(time * 7 - Double(index) * 0.9) + 1) / 2
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(.tint)
+                        .frame(width: 4, height: reduceMotion ? 9 : 5 + 9 * phase)
+                }
             }
+            .frame(height: 14, alignment: .bottom)
         }
-        .frame(height: 14)
-        .onAppear { animating = true }
         .accessibilityLabel("Working")
     }
 }

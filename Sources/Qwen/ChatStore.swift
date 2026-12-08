@@ -75,7 +75,7 @@ final class ChatStore {
     /// Which way the app reaches the Mac, or why it can't.
     var routeLabel: String {
         switch status {
-        case .online: usingAway ? "TAILSCALE" : "HOME WI-FI"
+        case .online: (usingAway ? "TAILSCALE" : "HOME WI-FI") + (brainOnline ? " · BRAIN" : "")
         default: status.label.uppercased()
         }
     }
@@ -179,6 +179,15 @@ final class ChatStore {
             conversations[index].title = String(trimmed.prefix(40))
         }
         // Plain math is answered exactly here, whatever the chat was about.
+        // "remember …" / "forget …" / "what do you remember?" are handled on the phone.
+        if let result = Memory.command(trimmed) {
+            var reply = ChatMessage(role: .assistant, content: result)
+            reply.model = "MEMORY"
+            conversations[index].messages.append(reply)
+            conversations[index].updatedAt = Date()
+            save()
+            return
+        }
         if let result = Calculator.answer(trimmed) {
             var reply = ChatMessage(role: .assistant, content: result)
             reply.calculated = true
@@ -300,6 +309,19 @@ final class ChatStore {
         var pieces = 0
         var timings: LlamaClient.StreamChunk.Timings?
         // Scores come straight from ESPN (no Mac needed). Retry skips this and asks the model.
+        // Weather comes straight from Open-Meteo, also without the Mac.
+        if reuseSources == nil, !forceSmart,
+           let question = history.last(where: { $0.role == .user })?.content,
+           let ask = Weather.ask(in: question) {
+            activity = "Checking the forecast…"
+            if let weather = await Weather.answer(ask), !Task.isCancelled {
+                setModel("WEATHER", replyID: replyID, in: conversationID)
+                setSearch(note: nil, sources: [weather.source], replyID: replyID, in: conversationID)
+                append(weather.text, to: replyID, in: conversationID)
+                finish(replyID: replyID, in: conversationID)
+                return
+            }
+        }
         if reuseSources == nil, !forceSmart, RemoteConfig.current.espn != false,
            let question = history.last(where: { $0.role == .user })?.content,
            let ask = Sports.ask(in: question) {

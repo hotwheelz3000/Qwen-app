@@ -15,6 +15,9 @@ struct SettingsView: View {
     @AppStorage(WebSearch.tavilyKeyKey) private var tavilyKey = ""
     @AppStorage(WebSearch.firecrawlKeyKey) private var firecrawlKey = ""
     @AppStorage(WebSearch.youKeyKey) private var youKey = ""
+    @AppStorage(Memory.cityKey) private var memoryCity = ""
+    @State private var memoryFacts = Memory.facts
+    @State private var newFact = ""
     @State private var checking = false
 
     var body: some View {
@@ -100,6 +103,31 @@ struct SettingsView: View {
                     Text("Qwen searches only when a question needs current info (news, scores, prices, recent events). If one provider fails or runs out, the next one with a key is used. Tavily and Firecrawl: about 1,000 free searches a month each. You.com: 100 a day.")
                 }
                 .listRowBackground(Theme.surface)
+
+                Section {
+                    TextField("Your city (for the weather)", text: $memoryCity)
+                        .textContentType(.addressCity)
+                    ForEach(memoryFacts, id: \.self) { fact in
+                        Text(fact)
+                    }
+                    .onDelete { offsets in
+                        memoryFacts.remove(atOffsets: offsets)
+                        Memory.facts = memoryFacts
+                    }
+                    HStack {
+                        TextField("Add something to remember", text: $newFact)
+                            .onSubmit(addFact)
+                        if !newFact.trimmingCharacters(in: .whitespaces).isEmpty {
+                            Button("Add", action: addFact)
+                        }
+                    }
+                } header: {
+                    Text("Memory")
+                } footer: {
+                    Text("Qwen keeps these on this phone and uses them in its answers. In chat you can also say \"remember …\", \"forget …\" or \"what do you remember?\". Swipe left to delete one.")
+                }
+                .listRowBackground(Theme.surface)
+                .onAppear { memoryFacts = Memory.facts }
 
                 Section("Appearance") {
                     Picker("Mode", selection: $appearance) {
@@ -193,6 +221,18 @@ struct SettingsView: View {
         }
         .buttonStyle(PressStyle(scale: 0.95))
         .accessibilityLabel(title + " server")
+    }
+
+    private func addFact() {
+        let fact = newFact.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !fact.isEmpty else { return }
+        if let place = Memory.place(in: fact) {
+            memoryCity = place
+        } else if !memoryFacts.contains(fact) {
+            memoryFacts.append(fact)
+            Memory.facts = memoryFacts
+        }
+        newFact = ""
     }
 
     private func plainField(_ prompt: String, text: Binding<String>) -> some View {

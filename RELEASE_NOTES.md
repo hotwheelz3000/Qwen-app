@@ -1,1 +1,1 @@
-Scores straight from ESPN now include top players: ask for scorers, leaders, rebounds or assists and you get the night's top 5 plus each game's leaders. Reddit and other sites by name, Reddit threads for opinion questions, settings that update from GitHub, and the Mac brain ready to switch on.
+Instant weather: ask "weather tomorrow" or "rain this weekend in Chicago". Memory: say "remember I live in Los Angeles" (or add things in Settings) and Qwen uses it. The status line shows BRAIN when your Mac's brain is answering. The thinking bars move again.
