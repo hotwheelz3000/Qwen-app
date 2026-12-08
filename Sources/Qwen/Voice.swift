@@ -6,6 +6,55 @@ import Speech
 @MainActor @Observable
 final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
     static let shared = Speaker()
+    static let voiceKey = "speechVoice"
+    static let rateKey = "speechRate"
+
+    /// English voices on this phone, best quality first (Premium, then Enhanced, then the rest).
+    static var englishVoices: [AVSpeechSynthesisVoice] {
+        AVSpeechSynthesisVoice.speechVoices()
+            .filter { $0.language.hasPrefix("en") }
+            .sorted {
+                if $0.quality.rawValue != $1.quality.rawValue { return $0.quality.rawValue > $1.quality.rawValue }
+                return $0.name < $1.name
+            }
+    }
+
+    static func label(for voice: AVSpeechSynthesisVoice) -> String {
+        let quality = switch voice.quality {
+        case .premium: " · Premium"
+        case .enhanced: " · Enhanced"
+        default: ""
+        }
+        let region = Locale.current.localizedString(forRegionCode: String(voice.language.suffix(2))) ?? voice.language
+        return "\(voice.name) (\(region))\(quality)"
+    }
+
+    /// The chosen voice, or the best English one on the phone.
+    private static var voice: AVSpeechSynthesisVoice? {
+        if let id = UserDefaults.standard.string(forKey: voiceKey), let chosen = AVSpeechSynthesisVoice(identifier: id) {
+            return chosen
+        }
+        return englishVoices.first { $0.language == "en-US" } ?? AVSpeechSynthesisVoice(language: "en-US")
+    }
+
+    /// 0.5 (slow) to 1.5 (fast) times the normal speed.
+    private static var rate: Float {
+        let factor = UserDefaults.standard.object(forKey: rateKey) as? Double ?? 1
+        return min(max(AVSpeechUtteranceDefaultSpeechRate * Float(factor), AVSpeechUtteranceMinimumSpeechRate),
+                   AVSpeechUtteranceMaximumSpeechRate)
+    }
+
+    /// Plays a short sample with the current settings.
+    func preview() {
+        synth.stopSpeaking(at: .immediate)
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let utterance = AVSpeechUtterance(string: "Hi, this is how Qwen will sound when it reads replies to you.")
+        utterance.voice = Self.voice
+        utterance.rate = Self.rate
+        speakingID = nil
+        synth.speak(utterance)
+    }
 
     /// The message being read right now.
     private(set) var speakingID: UUID?
@@ -25,8 +74,8 @@ final class Speaker: NSObject, AVSpeechSynthesizerDelegate {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
         try? AVAudioSession.sharedInstance().setActive(true)
         let utterance = AVSpeechUtterance(string: Self.plain(message.content))
-        utterance.voice = AVSpeechSynthesisVoice(language: "en-US")
-        utterance.rate = AVSpeechUtteranceDefaultSpeechRate
+        utterance.voice = Self.voice
+        utterance.rate = Self.rate
         speakingID = message.id
         synth.speak(utterance)
     }

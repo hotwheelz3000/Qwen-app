@@ -17,6 +17,8 @@ struct SettingsView: View {
     @AppStorage(WebSearch.firecrawlKeyKey) private var firecrawlKey = ""
     @AppStorage(WebSearch.youKeyKey) private var youKey = ""
     @AppStorage(Memory.cityKey) private var memoryCity = ""
+    @AppStorage(Speaker.voiceKey) private var speechVoice = ""
+    @AppStorage(Speaker.rateKey) private var speechRate = 1.0
     @State private var memoryFacts = Memory.facts
     @State private var newFact = ""
     @State private var checking = false
@@ -168,6 +170,34 @@ struct SettingsView: View {
                 }
                 .listRowBackground(Theme.surface)
                 .onAppear { memoryFacts = Memory.facts }
+
+                Section {
+                    Picker("Voice", selection: $speechVoice) {
+                        Text("Automatic (best available)").tag("")
+                        ForEach(Speaker.englishVoices, id: \.identifier) { voice in
+                            Text(Speaker.label(for: voice)).tag(voice.identifier)
+                        }
+                    }
+                    HStack {
+                        Image(systemName: "tortoise")
+                            .foregroundStyle(Theme.textMuted)
+                        Slider(value: $speechRate, in: 0.5...1.5, step: 0.05)
+                        Image(systemName: "hare")
+                            .foregroundStyle(Theme.textMuted)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Reading speed")
+                    Button {
+                        Speaker.shared.preview()
+                    } label: {
+                        Label("Preview", systemImage: "play.circle")
+                    }
+                } header: {
+                    Text("Read aloud")
+                } footer: {
+                    Text("For better voices: iPhone Settings → Accessibility → Read & Speak → Voices → English, then download one marked Enhanced or Premium.")
+                }
+                .listRowBackground(Theme.surface)
 
                 Section("Appearance") {
                     Picker("Mode", selection: $appearance) {

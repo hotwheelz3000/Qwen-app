@@ -1,1 +1,1 @@
-Better answers (on your Mac, via Update Mac now): each question follows one plan for its type, so fixes can't break other kinds of questions; answers that give up search again before you see them; why/what-happened questions use the smarter model and a deeper search; answers name their main source. Every change is now tested against real questions before it ships.
+Read aloud: pick any English voice on your iPhone (Premium and Enhanced voices first), set the speed, and preview it in Settings → Read aloud.
