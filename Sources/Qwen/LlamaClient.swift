@@ -123,6 +123,7 @@ enum LlamaClient {
         }
         struct Options: Encodable {
             let searchAuto: Bool
+            let searchAlways: Bool
             let forceSmart: Bool
             let detailed: Bool
             let systemPrompt: String
@@ -151,7 +152,7 @@ enum LlamaClient {
         let body = Body(
             messages: history.map { .init(role: $0.role.rawValue, content: $0.content) },
             qwen: Options(
-                searchAuto: WebSearch.autoEnabled, forceSmart: forceSmart,
+                searchAuto: WebSearch.autoEnabled, searchAlways: WebSearch.alwaysEnabled, forceSmart: forceSmart,
                 detailed: history.last(where: { $0.role == .user })?.detailed == true,
                 systemPrompt: [Memory.promptLine, ServerSettings.systemPrompt]
                     .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n"),

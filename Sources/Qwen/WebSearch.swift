@@ -65,6 +65,7 @@ enum WebSearchError: LocalizedError {
 /// Web search before answering, with Tavily, Firecrawl or You.com (chosen in Settings).
 enum WebSearch {
     static let autoKey = "searchAuto"
+    static let alwaysKey = "searchAlways"
     static let providerKey = "searchProvider"
     static let tavilyKeyKey = "tavilyKey"
     static let firecrawlKeyKey = "firecrawlKey"
@@ -77,6 +78,12 @@ enum WebSearch {
     /// On unless turned off in Settings.
     static var autoEnabled: Bool {
         UserDefaults.standard.object(forKey: autoKey) as? Bool ?? true
+    }
+
+    /// On (the default): every question checks the web, except writing and small talk.
+    /// Off: only questions that look like they need current info.
+    static var alwaysEnabled: Bool {
+        UserDefaults.standard.object(forKey: alwaysKey) as? Bool ?? true
     }
 
     static func key(for provider: SearchProvider) -> String {

@@ -17,7 +17,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-const VERSION = '7';
+const VERSION = '8';
 const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
 const SMART = 'http://127.0.0.1:8080';
 const FAST = 'http://127.0.0.1:8082';
@@ -121,7 +121,8 @@ const CHAT_STARTS = ['write', 'rewrite', 'translate', 'proofread', 'reword', 'su
   'tell me a joke', 'joke', 'brainstorm', 'draft', 'hi', 'hey', 'hello', 'good morning', 'good night',
   'how are you', 'thank'];
 
-async function needsSearch(text) {
+async function needsSearch(text, always = true) {
+  if (!always) return needsSearchSelective(text);
   const lower = text.toLowerCase().trim();
   return !CHAT_STARTS.some((w) => lower === w || lower.startsWith(`${w} `) || lower.startsWith(`${w},`));
 }
@@ -441,7 +442,7 @@ async function chat(req, res) {
     const question = searchQuestion(history);
     if (question) {
       meta({ activity: 'Thinking…' });
-      if (await needsSearch(question)) {
+      if (await needsSearch(question, options.searchAlways !== false)) {
         meta({ activity: 'Searching the web…' });
         try {
           const outcome = await search(question, keys, provider);

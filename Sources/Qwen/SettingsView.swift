@@ -11,6 +11,7 @@ struct SettingsView: View {
     @AppStorage(Theme.accentKey) private var accentHex = Theme.defaultAccent
     @AppStorage(Theme.appearanceKey) private var appearance = Appearance.dark
     @AppStorage(WebSearch.autoKey) private var searchAuto = true
+    @AppStorage(WebSearch.alwaysKey) private var searchAlways = true
     @AppStorage(WebSearch.providerKey) private var searchProvider = SearchProvider.tavily
     @AppStorage(WebSearch.tavilyKeyKey) private var tavilyKey = ""
     @AppStorage(WebSearch.firecrawlKeyKey) private var firecrawlKey = ""
@@ -100,6 +101,9 @@ struct SettingsView: View {
 
                 Section {
                     Toggle("Search the web automatically", isOn: $searchAuto)
+                    if searchAuto {
+                        Toggle("Always search (most current answers)", isOn: $searchAlways)
+                    }
                     Picker("Search with", selection: $searchProvider) {
                         ForEach(SearchProvider.allCases) { provider in
                             Text(provider.label).tag(provider)
@@ -118,7 +122,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Web search")
                 } footer: {
-                    Text("Qwen searches only when a question needs current info (news, scores, prices, recent events). If one provider fails or runs out, the next one with a key is used. Tavily and Firecrawl: about 1,000 free searches a month each. You.com: 100 a day.")
+                    Text("With Always search on, every question checks the web first (except writing and small talk), so answers are current; turn it off for faster replies that search only when a question looks like it needs it. If one provider fails or runs out, the next one with a key is used. Tavily and Firecrawl: about 1,000 free searches a month each. You.com: 100 a day.")
                 }
                 .listRowBackground(Theme.surface)
 

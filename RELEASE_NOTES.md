@@ -1,1 +1,1 @@
-Answers now always check the web first (except writing jobs and small talk), so they're current. Includes the Update Mac now button.
+Always search (most current answers) is on by default; turn it off in Settings → Web search for faster replies. Update Mac now button in Settings → Server.

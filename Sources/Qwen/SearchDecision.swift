@@ -157,6 +157,7 @@ enum SearchDecision {
     /// Always search, so answers never come from the model's out-of-date memory, except for
     /// writing jobs and small talk, where the web adds nothing.
     static func needsSearch(_ text: String, away: Bool) async -> Bool {
+        guard WebSearch.alwaysEnabled else { return await needsSearchSelective(text, away: away) }
         let lower = text.lowercased().trimmingCharacters(in: .whitespaces)
         let chat = ["write", "rewrite", "translate", "proofread", "reword", "summarize", "poem", "story",
                     "tell me a joke", "joke", "brainstorm", "draft", "hi", "hey", "hello", "good morning",
@@ -165,7 +166,7 @@ enum SearchDecision {
         return !writing
     }
 
-    /// The old rule (search only when it looks needed), kept for reference by the keyword lists.
+    /// "Always search" off: search only when the question looks like it needs current info.
     static func needsSearchSelective(_ text: String, away: Bool) async -> Bool {
         if let decided = fromKeywords(text) { return decided }
         // Something happened (closing, died, traded…): always look up the latest.
