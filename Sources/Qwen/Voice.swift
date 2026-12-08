@@ -73,6 +73,9 @@ final class Dictation {
     private(set) var error: String?
 
     private var session: RecognitionSession?
+    /// Bumped on every start and stop. Words that arrive late, from a session already stopped
+    /// (for example after Send), are dropped instead of refilling the message box.
+    private var generation = 0
 
     /// Starts listening and calls `onText` with the words so far; a second tap stops.
     func toggle(onText: @escaping @MainActor (String) -> Void) async {
@@ -87,10 +90,13 @@ final class Dictation {
         }
         do {
             let session = RecognitionSession()
+            generation += 1
+            let current = generation
             try session.start { [weak self] text, done in
                 Task { @MainActor in
+                    guard let self, self.generation == current, self.isRecording else { return }
                     if let text { onText(text) }
-                    if done { self?.stop() }
+                    if done { self.stop() }
                 }
             }
             self.session = session
@@ -102,6 +108,7 @@ final class Dictation {
     }
 
     func stop() {
+        generation += 1
         session?.stop()
         session = nil
         isRecording = false
