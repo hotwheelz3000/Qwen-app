@@ -1,1 +1,1 @@
-Start screen back to just the greeting. TV listings grouped by start time, in your time zone, 12-hour clock.
+Fixed: the message box empties after Send even when the keyboard tries to put the words back. "Next Warriors game" (or "when do the Knicks play") gives the next game, home or away, with the date and time.

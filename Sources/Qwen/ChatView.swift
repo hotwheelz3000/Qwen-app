@@ -11,6 +11,9 @@ struct ChatView: View {
     @Environment(ChatStore.self) private var store
     @State private var draft = ""
     @State private var detailed = false
+    /// Changed after each send: a fresh text field can't hold on to the sent words, which the
+    /// keyboard's autocorrect or dictation sometimes puts back after the box is cleared.
+    @State private var fieldID = UUID()
     @State private var dictation = Dictation()
     @State private var sendCount = 0
     @FocusState private var inputFocused: Bool
@@ -70,6 +73,7 @@ struct ChatView: View {
                 draft: $draft,
                 dictation: dictation,
                 detailed: $detailed,
+                fieldID: fieldID,
                 isStreaming: isStreaming,
                 isBusy: store.streamingID != nil,
                 focused: $inputFocused,
@@ -93,9 +97,18 @@ struct ChatView: View {
     private func send() {
         if dictation.isRecording { dictation.stop() }
         let sent = draft
+        let keepKeyboard = inputFocused
         store.send(draft, detailed: detailed)
         draft = ""
         detailed = false
+        fieldID = UUID()
+        // The fresh field starts unfocused: give it the keyboard back if it had it.
+        if keepKeyboard {
+            Task {
+                try? await Task.sleep(for: .milliseconds(60))
+                inputFocused = true
+            }
+        }
         // The keyboard's own dictation can put its final words back a moment after Send.
         // If the box refills with what was just sent, clear it again.
         Task {
@@ -103,7 +116,10 @@ struct ChatView: View {
                 try? await Task.sleep(for: .seconds(delay))
                 let now = draft.trimmingCharacters(in: .whitespacesAndNewlines)
                 let was = sent.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !now.isEmpty, was.hasPrefix(now) || now.hasPrefix(was) { draft = "" }
+                if !now.isEmpty, was.hasPrefix(now) || now.hasPrefix(was) {
+                    draft = ""
+                    fieldID = UUID()
+                }
             }
         }
         sendCount += 1
@@ -428,6 +444,7 @@ struct Composer: View {
     let dictation: Dictation
     /// On: the next question gets a full answer instead of a short one. Turns off after sending.
     @Binding var detailed: Bool
+    let fieldID: UUID
     let isStreaming: Bool
     let isBusy: Bool
     var focused: FocusState<Bool>.Binding
@@ -495,6 +512,7 @@ struct Composer: View {
                 dictation.isRecording ? "Listening…" : detailed ? "Ask for a detailed answer" : "Ask Qwen",
                 text: $draft, axis: .vertical
             )
+                .id(fieldID)
                 .font(Theme.body)
                 .lineLimit(1...8)
                 .textFieldStyle(.plain)
