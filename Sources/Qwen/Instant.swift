@@ -359,6 +359,7 @@ enum Instant {
                 let network: Network?
             }
             let airtime: String?
+            let airstamp: String?
             let show: Show
         }
         let formatter = DateFormatter()
@@ -366,14 +367,32 @@ enum Instant {
         guard let items = await get([Item].self, url("https://api.tvmaze.com/schedule",
                                                      ["country": "US", "date": formatter.string(from: Date())]))
         else { return nil }
-        // Prime time (8-11 p.m. Eastern), one line per show.
+        // Prime time (8-11 p.m. on the network's clock), one line per show, grouped by start time
+        // in this phone's time zone, 12-hour clock.
         var seen = Set<String>()
         let prime = items.filter { ($0.airtime ?? "") >= "20:00" && ($0.airtime ?? "") < "23:00" }
             .filter { seen.insert($0.show.name).inserted }
-            .prefix(15)
+            .prefix(18)
         guard !prime.isEmpty else { return nil }
-        let lines = prime.map { "- \($0.airtime ?? "") \($0.show.name)" + ($0.show.network?.name.map { " · \($0)" } ?? "") }
-        return Answer(text: "**Tonight on TV** (Eastern times)\n\n" + lines.joined(separator: "\n"),
+        let parser = ISO8601DateFormatter()
+        let clock = DateFormatter()
+        clock.dateFormat = "h:mm a"
+        var groups: [(time: String, date: Date, shows: [String])] = []
+        for item in prime {
+            let date = item.airstamp.flatMap { parser.date(from: $0) } ?? .distantFuture
+            let time = date == .distantFuture ? (item.airtime ?? "") : clock.string(from: date)
+            let line = "- \(item.show.name)" + (item.show.network?.name.map { "  ·  \($0)" } ?? "")
+            if let index = groups.firstIndex(where: { $0.time == time }) {
+                groups[index].shows.append(line)
+            } else {
+                groups.append((time, date, [line]))
+            }
+        }
+        let zone = TimeZone.current.abbreviation() ?? "your time"
+        let body = groups.sorted { $0.date < $1.date }
+            .map { "**\($0.time)**\n" + $0.shows.joined(separator: "\n") }
+            .joined(separator: "\n\n")
+        return Answer(text: "Tonight on TV (\(zone))\n\n" + body,
                       label: "TVMAZE", source: source("TVmaze schedule", "https://www.tvmaze.com/schedule"))
     }
 

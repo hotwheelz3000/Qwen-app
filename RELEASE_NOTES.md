@@ -1,1 +1,1 @@
-Cleaner look: tidier reply footer (sources pill no longer cut off, speed on its own line), a clear "Detailed answer" tag, source labels with icons (ESPN, weather, Wikipedia…), one-tap suggestions on the start screen, and a shorter Settings screen (search keys on their own page).
+Start screen back to just the greeting. TV listings grouped by start time, in your time zone, 12-hour clock.

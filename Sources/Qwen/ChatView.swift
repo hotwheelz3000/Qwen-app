@@ -122,26 +122,6 @@ struct Greeting: View {
                 .foregroundStyle(Theme.text)
                 .multilineTextAlignment(.center)
 
-            // One-tap questions for the instant answers.
-            VStack(spacing: Theme.space2) {
-                ForEach(Self.suggestions, id: \.self) { text in
-                    Button {
-                        store.send(text)
-                    } label: {
-                        Text(text)
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(Theme.textMuted)
-                            .padding(.horizontal, Theme.space4)
-                            .frame(height: 36)
-                            .background(Theme.surface, in: Capsule())
-                            .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
-                            .frame(minHeight: Theme.controlSize)
-                    }
-                    .buttonStyle(PressStyle())
-                }
-            }
-            .padding(.top, Theme.space2)
-
             if store.status == .stopped || store.status == .starting {
                 Button {
                     Task { await store.controlServer(.start) }
@@ -167,13 +147,6 @@ struct Greeting: View {
         }
         .padding(.horizontal, Theme.space6)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    static var suggestions: [String] {
-        let hour = Calendar.current.component(.hour, from: Date())
-        let scores = hour < 12 ? "Last night's NBA scores" : "Tonight's NBA scores"
-        let weather = hour < 17 ? "Weather today" : "Weather tomorrow"
-        return [scores, weather, "What's on TV tonight", "What do you remember?"]
     }
 
     static var greeting: String {
