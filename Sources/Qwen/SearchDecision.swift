@@ -76,7 +76,14 @@ enum SearchDecision {
         if acknowledgements.contains(bare) { return nil }
         guard asks.count >= 2 else { return last }
         let words = lower.split(whereSeparator: \.isWhitespace).count
-        let isFollowUp = words <= 4 || (words <= 10 && followUpStarts.contains { lower.hasPrefix($0) })
+        // A message that names its own subject (a name, a site) stands alone, however short:
+        // "Why is Roscoe's closing" is a new question, not a follow-up to the last one.
+        let namesSubject = site(in: last) != nil || last.split(whereSeparator: \.isWhitespace).dropFirst().contains { word in
+            guard let first = word.first, first.isUppercase, word.count > 1 else { return false }
+            return word != "I" && !word.hasPrefix("I'")
+        }
+        let isFollowUp = !namesSubject
+            && (words <= 4 || (words <= 10 && followUpStarts.contains { lower.hasPrefix($0) }))
         guard isFollowUp else { return last }
         return "\(asks[asks.count - 2])\nFollow-up: \(last)"
     }

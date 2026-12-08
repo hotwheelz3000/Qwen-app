@@ -17,7 +17,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-const VERSION = '4';
+const VERSION = '5';
 const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
 const SMART = 'http://127.0.0.1:8080';
 const FAST = 'http://127.0.0.1:8082';
@@ -123,7 +123,10 @@ function searchQuestion(messages) {
   if (ACKS.has(lower.replace(/[^\p{L}\p{N} ]/gu, '').trim())) return null;
   if (asks.length < 2) return last;
   const count = lower.split(/\s+/).filter(Boolean).length;
-  const followUp = count <= 4 || (count <= 10 && FOLLOW_UP.some((p) => lower.startsWith(p)));
+  // A message that names its own subject (a name, a site) stands alone, however short.
+  const namesSubject = Boolean(site(last))
+    || last.split(/\s+/).slice(1).some((w) => /^[A-Z]/.test(w) && w.length > 1 && w !== 'I' && !w.startsWith("I'"));
+  const followUp = !namesSubject && (count <= 4 || (count <= 10 && FOLLOW_UP.some((p) => lower.startsWith(p))));
   return followUp ? `${asks[asks.length - 2]}\nFollow-up: ${last}` : last;
 }
 

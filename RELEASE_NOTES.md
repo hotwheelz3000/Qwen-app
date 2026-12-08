@@ -1,1 +1,1 @@
-Player stats straight from ESPN box scores, with the game: "how many points did Steph Curry score tonight" gives his full line and the final score. Fixed: words from the keyboard's mic no longer reappear in the box after Send.
+Fixed: a short new question that names something ("Why is Roscoe's closing") is searched on its own instead of mixed up with the question before it.
