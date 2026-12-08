@@ -6,7 +6,8 @@ import Foundation
 enum Weather {
     private static let triggers = [
         "weather", "forecast", "rain", "raining", "snow", "temperature", "how hot", "how cold", "umbrella",
-        "sunny", "cloudy", "windy", "humid", "degrees outside", "jacket",
+        "sunny", "cloudy", "windy", "humid", "degrees outside", "jacket", "sunrise", "sunset", "uv",
+        "uv index", "air quality", "aqi", "smog", "smoke",
     ]
 
     struct Ask: Sendable {
@@ -106,6 +107,9 @@ enum Weather {
                 let temperature_2m_max: [Double?]?
                 let temperature_2m_min: [Double?]?
                 let precipitation_probability_max: [Int?]?
+                let sunrise: [String?]?
+                let sunset: [String?]?
+                let uv_index_max: [Double?]?
             }
             let current: Current?
             let daily: Daily?
@@ -115,7 +119,7 @@ enum Weather {
             .init(name: "latitude", value: String(spot.latitude)),
             .init(name: "longitude", value: String(spot.longitude)),
             .init(name: "current", value: "temperature_2m,apparent_temperature,weather_code,wind_speed_10m"),
-            .init(name: "daily", value: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"),
+            .init(name: "daily", value: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max"),
             .init(name: "temperature_unit", value: "fahrenheit"),
             .init(name: "wind_speed_unit", value: "mph"),
             .init(name: "timezone", value: "auto"),
@@ -150,8 +154,74 @@ enum Weather {
                 lines.append("Today: \(details).")
             }
         }
+        // One day asked about: add sun times, UV and (for today) air quality.
+        if ask.days.count == 1, let day = ask.days.first {
+            var extras: [String] = []
+            if let rise = daily.sunrise?[safe: day].flatMap({ $0 }), let set = daily.sunset?[safe: day].flatMap({ $0 }) {
+                extras.append("Sunrise \(clock(rise)), sunset \(clock(set))")
+            }
+            if let uv = daily.uv_index_max?[safe: day].flatMap({ $0 }) {
+                extras.append("UV \(Int(uv.rounded())) (\(uvWord(uv)))")
+            }
+            if day == 0, let aqi = await airQuality(spot) {
+                extras.append("Air quality \(aqi) (\(aqiWord(aqi)))")
+            }
+            if !extras.isEmpty { lines.append(extras.joined(separator: " · ") + ".") }
+        }
         let title = "**\(spot.label) · \(ask.label)**"
         return Answer(text: title + "\n\n" + lines.joined(separator: "\n"), source: link)
+    }
+
+    /// "2026-12-08T06:52" (local time at the place) → "6:52 AM".
+    private static func clock(_ stamp: String) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm"
+        guard let date = formatter.date(from: stamp) else { return stamp }
+        formatter.dateFormat = "h:mm a"
+        return formatter.string(from: date)
+    }
+
+    private static func uvWord(_ uv: Double) -> String {
+        switch uv {
+        case ..<3: "low"
+        case ..<6: "moderate"
+        case ..<8: "high"
+        case ..<11: "very high"
+        default: "extreme"
+        }
+    }
+
+    private static func aqiWord(_ aqi: Int) -> String {
+        switch aqi {
+        case ...50: "good"
+        case ...100: "moderate"
+        case ...150: "unhealthy for sensitive groups"
+        case ...200: "unhealthy"
+        case ...300: "very unhealthy"
+        default: "hazardous"
+        }
+    }
+
+    /// The US AQI right now, from Open-Meteo's air-quality feed.
+    private static func airQuality(_ spot: Spot) async -> Int? {
+        struct Air: Decodable {
+            struct Current: Decodable { let us_aqi: Double? }
+            let current: Current?
+        }
+        var parts = URLComponents(string: "https://air-quality-api.open-meteo.com/v1/air-quality")
+        parts?.queryItems = [
+            .init(name: "latitude", value: String(spot.latitude)),
+            .init(name: "longitude", value: String(spot.longitude)),
+            .init(name: "current", value: "us_aqi"),
+        ]
+        guard let url = parts?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let air = try? JSONDecoder().decode(Air.self, from: data),
+              let value = air.current?.us_aqi
+        else { return nil }
+        return Int(value.rounded())
     }
 
     private struct Spot {

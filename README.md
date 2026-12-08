@@ -11,7 +11,9 @@ An iPhone chat app for the local model running on my iMac with [llama-mc](https:
 - Scores come straight from ESPN's scoreboard feed (NBA, WNBA, NFL, MLB, NHL, college football and basketball): every game, exact, in about a second, no Mac needed. If the feed fails, web search answers instead.
 - Settings file on GitHub (`config/app.json`): extra search words, prompt lines and limits, read at launch, so small tweaks need no new build.
 - Brain on the Mac (`mac/brain.js`, port 8083): once the Mac installer has run, search, model choice and prompts happen on the Mac, and `mac/update.sh` pulls fixes from GitHub at login and every 6 hours, so most changes need no new build. Until then (or whenever the brain doesn't answer) the app does it all itself.
-- Weather straight from Open-Meteo (free, no key): today, tomorrow, a weekday, the weekend or the week, for the city you name or the one in Memory. About a second, no Mac needed.
+- More instant free sources: currency (Frankfurter / ECB rates), dictionary (Free Dictionary API), US holidays (Nager.Date plus common observances), TV episodes and tonight's schedule (TVmaze), latest releases and "who sings" (iTunes Search), short Wikipedia summaries for "who is / what is".
+- ESPN also covers soccer (Premier League, MLS, Champions League, La Liga, Serie A, Bundesliga, Ligue 1, Liga MX), Formula 1 and UFC.
+- Weather straight from Open-Meteo, with sunrise, sunset, UV and air quality (free, no key): today, tomorrow, a weekday, the weekend or the week, for the city you name or the one in Memory. About a second, no Mac needed.
 - Memory: "remember …", "forget …", "what do you remember?" in chat, or the Memory section in Settings. Kept on the phone and sent with each question; your city is used for the weather.
 - The status line shows BRAIN when the Mac brain is answering.
 - Conversions and time zones answered instantly on the phone: "5 miles in km", "350F to C", "2 cups in ml", "what time is it in Tokyo", "3pm LA in London".
@@ -47,7 +49,7 @@ The app uses plain `http` on the home network, allowed by `NSAllowsLocalNetworki
 
 ## Files
 
-- `Sources/Qwen/`: `QwenApp.swift` (entry, colors), `ContentView.swift` (top bar), `ChatView.swift` (messages, greeting, composer), `MarkdownView.swift` (reply formatting), `HistoryView.swift` (chat list), `SettingsView.swift`, `Theme.swift` (palette, accent colors), `ChatStore.swift` (chats, streaming, saving), `LlamaClient.swift` (API calls), `ServerSettings.swift`, `WebSearch.swift` (Tavily / Firecrawl / You.com), `Voice.swift` (read aloud, dictation), `Sports.swift` (ESPN scores), `Weather.swift` (forecast), `Memory.swift`, `Converter.swift` (units, time zones), `RemoteConfig.swift` (settings file), `SearchDecision.swift` (when to search), `ModelRouter.swift` (fast or smart model), `Calculator.swift` (plain math), `Models.swift`.
+- `Sources/Qwen/`: `QwenApp.swift` (entry, colors), `ContentView.swift` (top bar), `ChatView.swift` (messages, greeting, composer), `MarkdownView.swift` (reply formatting), `HistoryView.swift` (chat list), `SettingsView.swift`, `Theme.swift` (palette, accent colors), `ChatStore.swift` (chats, streaming, saving), `LlamaClient.swift` (API calls), `ServerSettings.swift`, `WebSearch.swift` (Tavily / Firecrawl / You.com), `Voice.swift` (read aloud, dictation), `Sports.swift` (ESPN scores), `Weather.swift` (forecast), `Memory.swift`, `Converter.swift` (units, time zones), `Instant.swift` (free sources), `RemoteConfig.swift` (settings file), `SearchDecision.swift` (when to search), `ModelRouter.swift` (fast or smart model), `Calculator.swift` (plain math), `Models.swift`.
 - `mac/`: `install.sh`, `uninstall.sh`, `start-server.sh`, `control.js` (the Mac side).
 - `Qwen-Info.plist`: shown name, version, network settings.
 - `Resources/AppIcon.png`: the app icon (1024x1024), set as `iconPath` in `xtool.yml`.

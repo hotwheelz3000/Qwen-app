@@ -319,8 +319,8 @@ final class ChatStore {
         var firstToken: Date?
         var pieces = 0
         var timings: LlamaClient.StreamChunk.Timings?
-        // Scores come straight from ESPN (no Mac needed). Retry skips this and asks the model.
-        // Weather comes straight from Open-Meteo, also without the Mac.
+        // Weather comes straight from Open-Meteo, without the Mac. Retry skips these instant
+        // sources and asks the model.
         if reuseSources == nil, !forceSmart,
            let question = history.last(where: { $0.role == .user })?.content,
            let ask = Weather.ask(in: question) {
@@ -333,6 +333,7 @@ final class ChatStore {
                 return
             }
         }
+        // Scores come straight from ESPN (no Mac needed).
         if reuseSources == nil, !forceSmart, RemoteConfig.current.espn != false,
            let question = history.last(where: { $0.role == .user })?.content,
            let ask = Sports.ask(in: question) {
@@ -344,6 +345,20 @@ final class ChatStore {
                 finish(replyID: replyID, in: conversationID)
                 return
             }
+        }
+        // Currency, dictionary, holidays, TV, music, Wikipedia: free sources, no Mac needed.
+        if reuseSources == nil, !forceSmart,
+           history.last(where: { $0.role == .user })?.detailed != true,
+           let question = history.last(where: { $0.role == .user })?.content {
+            activity = "Looking it up…"
+            if let instant = await Instant.answer(question), !Task.isCancelled {
+                setModel(instant.label, replyID: replyID, in: conversationID)
+                setSearch(note: nil, sources: [instant.source], replyID: replyID, in: conversationID)
+                append(instant.text, to: replyID, in: conversationID)
+                finish(replyID: replyID, in: conversationID)
+                return
+            }
+            activity = nil
         }
         do {
             // The phone may have left (or joined) home Wi-Fi since the last check: confirm the route
