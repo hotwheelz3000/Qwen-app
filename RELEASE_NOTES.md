@@ -1,1 +1,1 @@
-Fixed: a short new question that names something ("Why is Roscoe's closing") is searched on its own instead of mixed up with the question before it.
+Update Mac now: a button in Settings (under Server) gets the latest fixes onto your Mac right away, from anywhere. Questions about things that happened (closings, trades, deaths, lawsuits…) now search the news first, so answers are current.

@@ -6,7 +6,7 @@ enum SearchDecision {
     private static let freshWords: Set<String> = [
         "latest", "today", "tonight", "yesterday", "tomorrow", "news", "current", "currently", "recent",
         "recently", "now", "score", "scores", "standings", "price", "prices", "stock", "weather", "forecast",
-        "election", "schedule", "released", "release", "update", "trending", "won", "wins", "winner",
+        "election", "schedule", "released", "release", "trending", "won", "wins", "winner",
         "2024", "2025", "2026", "2027", "upcoming", "live", "rumor", "rumors", "playoffs", "finals",
     ]
 
@@ -26,6 +26,8 @@ enum SearchDecision {
     /// Words that mean "right now": these searches use the news feed.
     private static let breakingWords: Set<String> = [
         "today", "tonight", "yesterday", "now", "live", "breaking", "latest", "score", "scores", "this week",
+        // Things that happen to people, places and companies: news, so search the news first.
+        "closing", "closed", "closes", "shut", "shutting", "shuts", "bankrupt", "bankruptcy", "died", "dies", "dead", "death", "fired", "arrested", "charged", "sued", "lawsuit", "announced", "announces", "cancelled", "canceled", "recall", "recalled", "traded", "signed", "signs", "injured", "injury", "resigned", "resigns", "happened", "happening", "news", "update", "reopening", "divorce", "outage", "strike", "layoffs", "protest", "verdict", "acquired", "merger", "banned",
     ]
 
     /// Asks about something happening now (scores, today's news), not just something recent.
@@ -154,6 +156,8 @@ enum SearchDecision {
 
     static func needsSearch(_ text: String, away: Bool) async -> Bool {
         if let decided = fromKeywords(text) { return decided }
+        // Something happened (closing, died, traded…): always look up the latest.
+        if isBreaking(text) { return true }
         // No model check (it cost 2-5 s): a quick guess with Claude's rule instead. Something specific
         // (a name, a number, a product, a place) may have changed, so search; timeless questions,
         // writing and chat don't.
@@ -173,13 +177,15 @@ enum SearchDecision {
     static func quickGuess(_ text: String) -> Bool {
         let lower = text.lowercased().trimmingCharacters(in: .whitespaces)
         if specificWords.contains(where: { lower.contains($0) }) { return true }
-        if timelessStarts.contains(where: { lower.hasPrefix($0) }) { return false }
-        if text.rangeOfCharacter(from: .decimalDigits) != nil { return true }
-        // A capitalized word after the first one is usually a name: a person, place, team or product.
+        // A capitalized word after the first one is usually a name: a person, place, team or product,
+        // and names change ("Why is Roscoe's closing"), even in a "why" question.
         let words = text.split(whereSeparator: { $0.isWhitespace || $0 == "\n" }).dropFirst()
-        return words.contains { word in
+        let namesSomething = words.contains { word in
             guard let first = word.first, first.isUppercase, word != "I", !word.hasPrefix("I'") else { return false }
             return word.count > 1
         }
+        if namesSomething { return true }
+        if timelessStarts.contains(where: { lower.hasPrefix($0) }) { return false }
+        return text.rangeOfCharacter(from: .decimalDigits) != nil
     }
 }

@@ -17,7 +17,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-const VERSION = '5';
+const VERSION = '6';
 const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
 const SMART = 'http://127.0.0.1:8080';
 const FAST = 'http://127.0.0.1:8082';
@@ -40,14 +40,16 @@ function authorized(req) {
 
 const FRESH_WORDS = new Set(['latest', 'today', 'tonight', 'yesterday', 'tomorrow', 'news', 'current', 'currently',
   'recent', 'recently', 'now', 'score', 'scores', 'standings', 'price', 'prices', 'stock', 'weather', 'forecast',
-  'election', 'schedule', 'released', 'release', 'update', 'trending', 'won', 'wins', 'winner', '2024', '2025',
+  'election', 'schedule', 'released', 'release', 'trending', 'won', 'wins', 'winner', '2024', '2025',
   '2026', '2027', 'upcoming', 'live', 'rumor', 'rumors', 'playoffs', 'finals']);
 const FRESH_PHRASES = ['who won', 'who is the', "who's the", 'right now', 'this week', 'this month', 'this year',
   'last night', 'last week', 'how much is', 'how much does', 'what happened', 'is it true', 'when does', 'when is',
   'box office', 'new album', 'new song'];
 const OFFLINE_STARTS = ['write', 'rewrite', 'summarize', 'translate', 'fix', 'help me write', 'poem', 'story',
   'draft', 'brainstorm', 'calculate', 'proofread', 'reword'];
-const BREAKING = new Set(['today', 'tonight', 'yesterday', 'now', 'live', 'breaking', 'latest', 'score', 'scores']);
+const BREAKING = new Set(['today', 'tonight', 'yesterday', 'now', 'live', 'breaking', 'latest', 'score', 'scores',
+  // Things that happen to people, places and companies: news, so search the news first.
+  'closing', 'closed', 'closes', 'shut', 'shutting', 'shuts', 'bankrupt', 'bankruptcy', 'died', 'dies', 'dead', 'death', 'fired', 'arrested', 'charged', 'sued', 'lawsuit', 'announced', 'announces', 'cancelled', 'canceled', 'recall', 'recalled', 'traded', 'signed', 'signs', 'injured', 'injury', 'resigned', 'resigns', 'happened', 'happening', 'news', 'update', 'reopening', 'divorce', 'outage', 'strike', 'layoffs', 'protest', 'verdict', 'acquired', 'merger', 'banned']);
 const PAGE_WORDS = ['recipe', 'ingredients', 'instructions', 'step by step', 'steps to', 'how to make',
   'how do i make', 'how to cook', 'how to bake', 'guide', 'tutorial', 'directions', 'scores', 'results',
   'standings', 'schedule', 'scoreboard'];
@@ -105,14 +107,19 @@ const SPECIFIC_WORDS = ['price', 'cost', 'open', 'near', 'review', 'recipe', 'bu
 function quickGuess(text) {
   const lower = text.toLowerCase().trim();
   if (SPECIFIC_WORDS.some((w) => lower.includes(w))) return true;
+  // A name (a capitalized word after the first) can change, even in a "why" question.
+  if (text.split(/\s+/).slice(1).some((w) => /^[A-Z]/.test(w) && w.length > 1 && w !== 'I' && !w.startsWith("I'"))) {
+    return true;
+  }
   if (TIMELESS_STARTS.some((w) => lower.startsWith(w))) return false;
-  if (/\d/.test(text)) return true;
-  return text.split(/\s+/).slice(1).some((w) => /^[A-Z]/.test(w) && w.length > 1 && w !== 'I' && !w.startsWith("I'"));
+  return /\d/.test(text);
 }
 
 async function needsSearch(text) {
   const decided = fromKeywords(text);
-  return decided !== null ? decided : quickGuess(text);
+  if (decided !== null) return decided;
+  // Something happened (closing, died, traded…): always look up the latest.
+  return isBreaking(text) || quickGuess(text);
 }
 
 function searchQuestion(messages) {

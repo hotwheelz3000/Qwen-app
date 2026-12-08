@@ -84,6 +84,25 @@ enum LlamaClient {
         }
     }
 
+    struct UpdateResult: Decodable, Sendable {
+        let ok: Bool?
+        let updated: [String]?
+        let skipped: [String]?
+        let brainVersion: String?
+    }
+
+    /// "Update Mac now": the helper runs the updater and says what changed.
+    static func updateMac(away: Bool) async throws -> UpdateResult {
+        guard let url = ServerSettings.controlEndpoint("/update", away: away) else { throw LlamaError.noServer }
+        var request = URLRequest(url: url, timeoutInterval: 150)
+        request.httpMethod = "POST"
+        authorize(&request)
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard code == 200 else { throw LlamaError.http(code, String(data: data, encoding: .utf8) ?? "") }
+        return try JSONDecoder().decode(UpdateResult.self, from: data)
+    }
+
     /// The brain on the Mac answers /health (it isn't there until the Mac installer has run).
     static func brainOnline(away: Bool) async -> Bool {
         guard let url = ServerSettings.brainEndpoint("/health", away: away) else { return false }

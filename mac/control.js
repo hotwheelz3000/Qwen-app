@@ -1,7 +1,7 @@
 // Qwen control helper: lets the Qwen app start, stop and restart the llama server.
 // Runs as the com.hotwheelz3000.qwen-control LaunchAgent on port 8081. Node standard library only.
 // Every request needs the same key as the server (~/models/key.txt). It can only run the
-// launchctl commands below, nothing else.
+// launchctl commands below and the updater (update.sh), nothing else.
 'use strict';
 const http = require('http');
 const fs = require('fs');
@@ -105,6 +105,39 @@ async function restart() {
 
 const actions = { '/start': start, '/stop': stop, '/restart': restart };
 
+// "Update Mac now" in the app: run the updater (the same one that runs every 6 hours) and report
+// which files changed and the brain's version afterwards.
+function runUpdate() {
+  const script = path.join(os.homedir(), '.qwen-app', 'update.sh');
+  const env = {
+    ...process.env,
+    QWEN_FROM_CONTROL: '1',
+    PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin:/usr/sbin:/sbin`,
+  };
+  return new Promise((resolve) => {
+    execFile('/bin/sh', [script], { env, timeout: 120000 }, (error, stdout, stderr) => {
+      const output = `${stdout}${stderr}`;
+      const updated = [...output.matchAll(/^updated (\S+)/gm)].map((m) => m[1]);
+      const skipped = [...output.matchAll(/^(couldn't download \S+|skipping \S+.*)$/gm)].map((m) => m[1]);
+      resolve({ ok: !error, updated, skipped });
+    });
+  });
+}
+
+async function brainVersion() {
+  // The brain restarts after an update: give it a few tries.
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    try {
+      const res = await fetch('http://127.0.0.1:8083/health', {
+        headers: { Authorization: `Bearer ${readKey()}` }, signal: AbortSignal.timeout(2000),
+      });
+      if (res.ok) return (await res.json()).version || null;
+    } catch { /* not up yet */ }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return null;
+}
+
 function send(res, code, body) {
   res.writeHead(code, { 'Content-Type': 'application/json' });
   res.end(JSON.stringify(body));
@@ -116,6 +149,12 @@ const server = http.createServer(async (req, res) => {
   try {
     if (req.method === 'GET' && url === '/status') {
       return send(res, 200, await status());
+    }
+    if (req.method === 'POST' && url === '/update') {
+      const result = await runUpdate();
+      const version = await brainVersion();
+      console.log(new Date().toISOString(), '/update', result.updated.join(', ') || 'up to date');
+      return send(res, 200, { ...result, brainVersion: version });
     }
     if (req.method === 'POST' && actions[url]) {
       const result = await actions[url]();

@@ -26,6 +26,14 @@ for pair in "brain.js:com.hotwheelz3000.qwen-brain" "control.js:com.hotwheelz300
         cp "$TMP/$file" "$DIR/$file"
         chmod 755 "$DIR/$file"
         echo "updated $file"
-        [ -n "$agent" ] && launchctl print "$DOMAIN/$agent" >/dev/null 2>&1 && launchctl kickstart -k "$DOMAIN/$agent"
+        [ -n "$agent" ] || continue
+        launchctl print "$DOMAIN/$agent" >/dev/null 2>&1 || continue
+        if [ "$agent" = "com.hotwheelz3000.qwen-control" ] && [ -n "$QWEN_FROM_CONTROL" ]; then
+            # Run from the app through the helper itself: restart it a moment later, after it has
+            # answered the app. (KeepAlive brings it back even if this is cut short.)
+            (sleep 3; launchctl kickstart -k "$DOMAIN/$agent") >/dev/null 2>&1 &
+        else
+            launchctl kickstart -k "$DOMAIN/$agent"
+        fi
     fi
 done

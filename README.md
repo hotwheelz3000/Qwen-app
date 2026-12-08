@@ -15,6 +15,7 @@ An iPhone chat app for the local model running on my iMac with [llama-mc](https:
 - ESPN also covers soccer (Premier League, MLS, Champions League, La Liga, Serie A, Bundesliga, Ligue 1, Liga MX), Formula 1 and UFC.
 - Weather straight from Open-Meteo, with sunrise, sunset, UV and air quality (free, no key): today, tomorrow, a weekday, the weekend or the week, for the city you name or the one in Memory. About a second, no Mac needed.
 - Memory: "remember …", "forget …", "what do you remember?" in chat, or the Memory section in Settings. Kept on the phone and sent with each question; your city is used for the weather.
+- Update Mac now (Settings → Server): runs the Mac's updater right away through the helper and shows what changed.
 - The status line shows BRAIN when the Mac brain is answering.
 - Conversions and time zones answered instantly on the phone: "5 miles in km", "350F to C", "2 cups in ml", "what time is it in Tokyo", "3pm LA in London".
 - Detailed switch (left of the message box): the next question gets a full answer from the 9B instead of a short one.

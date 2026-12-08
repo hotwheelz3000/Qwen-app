@@ -20,6 +20,9 @@ final class ChatStore {
     /// A Start / Stop / Restart is in progress.
     var controlBusy = false
     var controlError: String?
+    /// "Update Mac now": running, and what it said.
+    var updating = false
+    var updateMessage: String?
     /// True when the home address didn't answer and the Tailscale (away) address did.
     var usingAway = false
     /// Text handed in by a qwen:// link, for the composer to pick up.
@@ -135,6 +138,30 @@ final class ChatStore {
             status = helperState.running ? .starting : .stopped
         } else {
             status = serverStatus
+        }
+    }
+
+    func updateMac() async {
+        guard !updating else { return }
+        updating = true
+        updateMessage = nil
+        defer { updating = false }
+        do {
+            let result = try await LlamaClient.updateMac(away: usingAway)
+            let names: [String: String] = [
+                "brain.js": "Brain", "control.js": "Helper", "start-fast.sh": "Fast model",
+                "start-server.sh": "Smart model", "update.sh": "Updater",
+            ]
+            let changed = (result.updated ?? []).map { names[$0] ?? $0 }
+            var message = changed.isEmpty ? "Already up to date." : "Updated: " + changed.joined(separator: ", ") + "."
+            if let version = result.brainVersion { message += " Brain version \(version)." }
+            if let skipped = result.skipped, !skipped.isEmpty { message += " Skipped: " + skipped.joined(separator: "; ") }
+            updateMessage = message
+            await refreshStatus()
+        } catch LlamaError.http(404, _) {
+            updateMessage = "Your Mac's helper doesn't have this button yet. It updates itself within 6 hours (or run sh ~/.qwen-app/update.sh once on the Mac)."
+        } catch {
+            updateMessage = "Couldn't reach the helper on your Mac. \(error.localizedDescription)"
         }
     }
 

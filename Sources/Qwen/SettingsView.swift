@@ -64,6 +64,24 @@ struct SettingsView: View {
                         }
                         .disabled(store.controlBusy)
                     }
+                    if store.control != nil {
+                        Button {
+                            Task { await store.updateMac() }
+                        } label: {
+                            HStack {
+                                Label(store.updating ? "Updating your Mac…" : "Update Mac now",
+                                      systemImage: "arrow.down.circle")
+                                Spacer()
+                                if store.updating { ProgressView() }
+                            }
+                        }
+                        .disabled(store.updating)
+                        if let message = store.updateMessage {
+                            Text(message)
+                                .font(.footnote)
+                                .foregroundStyle(Theme.textMuted)
+                        }
+                    }
                     if let error = store.controlError {
                         Text(error)
                             .font(.footnote)
