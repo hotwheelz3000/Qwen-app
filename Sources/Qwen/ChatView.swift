@@ -122,6 +122,26 @@ struct Greeting: View {
                 .foregroundStyle(Theme.text)
                 .multilineTextAlignment(.center)
 
+            // One-tap questions for the instant answers.
+            VStack(spacing: Theme.space2) {
+                ForEach(Self.suggestions, id: \.self) { text in
+                    Button {
+                        store.send(text)
+                    } label: {
+                        Text(text)
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(Theme.textMuted)
+                            .padding(.horizontal, Theme.space4)
+                            .frame(height: 36)
+                            .background(Theme.surface, in: Capsule())
+                            .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+                            .frame(minHeight: Theme.controlSize)
+                    }
+                    .buttonStyle(PressStyle())
+                }
+            }
+            .padding(.top, Theme.space2)
+
             if store.status == .stopped || store.status == .starting {
                 Button {
                     Task { await store.controlServer(.start) }
@@ -147,6 +167,13 @@ struct Greeting: View {
         }
         .padding(.horizontal, Theme.space6)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    static var suggestions: [String] {
+        let hour = Calendar.current.component(.hour, from: Date())
+        let scores = hour < 12 ? "Last night's NBA scores" : "Tonight's NBA scores"
+        let weather = hour < 17 ? "Weather today" : "Weather tomorrow"
+        return [scores, weather, "What's on TV tonight", "What do you remember?"]
     }
 
     static var greeting: String {
@@ -192,7 +219,8 @@ struct MessageRow: View {
         } else {
             VStack(alignment: .leading, spacing: Theme.space3) {
                 HStack(spacing: Theme.space2) {
-                    Readout(text: message.calculated == true ? "CALC" : (message.model ?? store.modelLabel), highlighted: true)
+                    let source = message.calculated == true ? "CALC" : (message.model ?? store.modelLabel)
+                    Readout(text: source, highlighted: true, systemImage: Readout.icon(for: source))
                 }
 
                 if message.content.isEmpty && isStreaming {
@@ -227,8 +255,17 @@ struct MessageRow: View {
                         .foregroundStyle(Theme.textMuted)
                 }
                 if !isStreaming {
-                    actions
-                        .transition(.opacity)
+                    VStack(alignment: .leading, spacing: 0) {
+                        actions
+                        if let stats = message.stats {
+                            Text(stats.label.uppercased())
+                                .font(Theme.data)
+                                .monospacedDigit()
+                                .foregroundStyle(Theme.textFaint)
+                                .lineLimit(1)
+                        }
+                    }
+                    .transition(.opacity)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -258,6 +295,7 @@ struct MessageRow: View {
                     .frame(height: 30)
                     .background(Theme.raised, in: Capsule())
                     .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+                    .fixedSize()
                     .frame(minHeight: Theme.controlSize)
                     .contentShape(Rectangle())
                 }
@@ -304,13 +342,6 @@ struct MessageRow: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("Retry")
-            }
-            if let stats = message.stats {
-                Text(stats.label.uppercased())
-                    .font(Theme.data)
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.textFaint)
-                    .padding(.leading, Theme.space1)
             }
         }
         .font(.system(size: 15, weight: .medium))
@@ -440,6 +471,30 @@ struct Composer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.space2) {
+            if detailed {
+                Button {
+                    detailed = false
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "text.justify.leading")
+                        Text("Detailed answer")
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .bold))
+                    }
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.tint)
+                    .padding(.horizontal, Theme.space3)
+                    .frame(height: 26)
+                    .overlay(Capsule().stroke(.tint, lineWidth: 1))
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressStyle())
+                .padding(.horizontal, Theme.space4)
+                .padding(.top, Theme.space2)
+                .accessibilityLabel("Detailed answer on. Tap to turn off.")
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
             if let error = dictation.error {
                 Text(error)
                     .font(.caption)

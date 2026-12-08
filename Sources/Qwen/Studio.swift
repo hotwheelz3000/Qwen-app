@@ -50,11 +50,36 @@ struct StudioIconButton: View {
 struct Readout: View {
     let text: String
     var highlighted = false
+    var systemImage: String?
 
     @Environment(\.colorScheme) private var colorScheme
 
+    /// Where an answer came from, at a glance.
+    static func icon(for source: String) -> String {
+        switch source {
+        case "ESPN": "sportscourt"
+        case "WEATHER": "cloud.sun"
+        case "WIKIPEDIA": "book"
+        case "DICTIONARY": "character.book.closed"
+        case "CURRENCY": "dollarsign.circle"
+        case "HOLIDAYS": "calendar"
+        case "TVMAZE": "tv"
+        case "APPLE MUSIC": "music.note"
+        case "CONVERT": "arrow.left.arrow.right"
+        case "CALC": "plus.forwardslash.minus"
+        case "MEMORY": "bookmark"
+        default: "cpu"
+        }
+    }
+
     var body: some View {
-        Text(text)
+        HStack(spacing: 4) {
+            if let systemImage {
+                Image(systemName: systemImage)
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            Text(text)
+        }
             .font(Theme.data)
             .monospacedDigit()
             .foregroundStyle(ink)

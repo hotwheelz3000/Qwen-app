@@ -25,22 +25,16 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section {
-                    plainField("http://192.168.1.172:8080", text: $serverURL)
-                    plainField("Key", text: $apiKey)
-                        .font(.body.monospaced())
+                    labeled("Home") { plainField("http://192.168.1.172:8080", text: $serverURL) }
+                    labeled("Away") { plainField("Tailscale address", text: $awayURL) }
+                    labeled("Key") {
+                        plainField("From ~/models/key.txt", text: $apiKey)
+                            .font(.body.monospaced())
+                    }
                 } header: {
                     Text("Your Mac")
                 } footer: {
-                    Text("The server's address on your home Wi-Fi, and the key in ~/models/key.txt on the Mac.")
-                }
-                .listRowBackground(Theme.surface)
-
-                Section {
-                    plainField("http://100.x.y.z:8080", text: $awayURL)
-                } header: {
-                    Text("Away from home (Tailscale)")
-                } footer: {
-                    Text("With Tailscale on the Mac and this phone, put the Mac's Tailscale address here. The app uses it when the home address doesn't answer.")
+                    Text("Home is used on your Wi-Fi; Away (Tailscale) when home doesn't answer.")
                 }
                 .listRowBackground(Theme.surface)
 
@@ -92,9 +86,9 @@ struct SettingsView: View {
                     Text("Server")
                 } footer: {
                     if store.control == nil {
-                        Text("Start / Stop buttons appear once the helper is installed on your Mac (port 8081).")
+                        Text("Controls appear once the helper is installed on your Mac.")
                     } else {
-                        Text("Helper connected. The server also starts by itself when the Mac logs in.")
+                        Text("Starts by itself at login and updates itself every 6 hours.")
                     }
                 }
                 .listRowBackground(Theme.surface)
@@ -110,19 +104,43 @@ struct SettingsView: View {
                         }
                     }
                     .pickerStyle(.segmented)
-                    plainField("Tavily API key", text: $tavilyKey)
-                        .font(.body.monospaced())
-                    plainField("Firecrawl API key (backup)", text: $firecrawlKey)
-                        .font(.body.monospaced())
-                    plainField("You.com API key (optional backup)", text: $youKey)
-                        .font(.body.monospaced())
-                    if let signup = searchProvider.signupURL {
-                        Link("Get a free \(searchProvider.label) key", destination: signup)
+                    NavigationLink {
+                        Form {
+                            Section {
+                                labeled("Tavily") {
+                                    plainField("API key", text: $tavilyKey).font(.body.monospaced())
+                                }
+                                labeled("Firecrawl") {
+                                    plainField("API key", text: $firecrawlKey).font(.body.monospaced())
+                                }
+                                labeled("You.com") {
+                                    plainField("API key", text: $youKey).font(.body.monospaced())
+                                }
+                                if let signup = searchProvider.signupURL {
+                                    Link("Get a free \(searchProvider.label) key", destination: signup)
+                                }
+                            } footer: {
+                                Text("The first one picked is tried first; if it fails or runs out, the next one with a key is used. Tavily and Firecrawl: about 1,000 free searches a month each. You.com: about 100 a day.")
+                            }
+                            .listRowBackground(Theme.surface)
+                        }
+                        .scrollContentBackground(.hidden)
+                        .background(Theme.background)
+                        .navigationTitle("Search keys")
+                    } label: {
+                        HStack {
+                            Text("Search keys")
+                            Spacer()
+                            Text("\(keyCount) of 3")
+                                .foregroundStyle(Theme.textMuted)
+                        }
                     }
                 } header: {
                     Text("Web search")
                 } footer: {
-                    Text("With Always search on, every question checks the web first (except writing and small talk), so answers are current; turn it off for faster replies that search only when a question looks like it needs it. If one provider fails or runs out, the next one with a key is used. Tavily and Firecrawl: about 1,000 free searches a month each. You.com: 100 a day.")
+                    Text(searchAlways
+                        ? "Every question checks the web first (not writing or small talk), so answers are current."
+                        : "Searches only when a question looks like it needs current info. Faster.")
                 }
                 .listRowBackground(Theme.surface)
 
@@ -146,7 +164,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Memory")
                 } footer: {
-                    Text("Qwen keeps these on this phone and uses them in its answers. In chat you can also say \"remember …\", \"forget …\" or \"what do you remember?\". Swipe left to delete one.")
+                    Text("Kept on this phone and used in answers. In chat: \"remember …\", \"forget …\", \"what do you remember?\". Swipe left to delete.")
                 }
                 .listRowBackground(Theme.surface)
                 .onAppear { memoryFacts = Memory.facts }
@@ -243,6 +261,20 @@ struct SettingsView: View {
         }
         .buttonStyle(PressStyle(scale: 0.95))
         .accessibilityLabel(title + " server")
+    }
+
+    private var keyCount: Int {
+        [tavilyKey, firecrawlKey, youKey].filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+    }
+
+    /// A field with a short label on the left, so the rows read at a glance.
+    private func labeled(_ title: String, @ViewBuilder _ field: () -> some View) -> some View {
+        HStack(spacing: Theme.space3) {
+            Text(title)
+                .foregroundStyle(Theme.textMuted)
+                .frame(width: 84, alignment: .leading)
+            field()
+        }
     }
 
     private func addFact() {

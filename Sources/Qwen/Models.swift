@@ -34,7 +34,7 @@ struct ReplyStats: Codable, Hashable, Sendable {
     var seconds: Double
 
     var label: String {
-        String(format: "%.1f tok/s · %d tokens · %.1fs", tokensPerSecond, tokens, seconds)
+        String(format: "%.1f t/s · %d tok · %.1f s", tokensPerSecond, tokens, seconds)
     }
 }
 
