@@ -17,7 +17,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-const VERSION = '9';
+const VERSION = '10';
 const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
 const SMART = 'http://127.0.0.1:8080';
 const FAST = 'http://127.0.0.1:8082';
@@ -328,8 +328,14 @@ function ranked(results) {
 }
 
 // "Why / how / what happened" questions are answered from whole articles, not previews.
-const wantsArticles = (text) => /^(why|how (did|come|does|do|is|are|was)|what happened|what's going on|explain)\b/i
-  .test(text.trim()) || /\bwhy (is|are|did|was|were|does)\b/i.test(text);
+// (Events, not how-tos: "how do I make…" is a recipe, "how does X work" is timeless.)
+const wantsArticles = (text) => !wantsPage(text)
+  && (/^(why|how (did|come)|what happened|what's going on)\b/i.test(text.trim())
+    || /\bwhy (is|are|did|was|were|does)\b/i.test(text));
+
+// Recipes, how-tos and other timeless asks: no "as of <month>" in the query, no news re-search.
+const timeless = (text) => wantsPage(text) && !isBreaking(text)
+  || /^(how (do|does|to|can|should)|what is (a|an)|define|explain)\b/i.test(text.trim());
 
 // Asks about something nearby: add the user's city.
 const LOCAL_WORDS = ['near me', 'nearby', 'around me', 'open now', 'open today', 'closest', 'in town',
@@ -375,7 +381,9 @@ function diversified(results) {
 async function search(question, keys, provider, city) {
   const domain = site(question);
   const plain = question.split(/\s+/).filter(Boolean).length <= 8 && !question.includes('Follow-up:');
-  let query = plain ? freshQuery(question) : (await rewriteQuery(question)) || freshQuery(question);
+  const evergreen = timeless(question);
+  const shaped = (q) => (evergreen ? q.replace(/[?!.]+$/, '') : freshQuery(q));
+  let query = plain ? shaped(question) : (await rewriteQuery(question)) || shaped(question);
   if (domain) query = query.split(domain).join('').trim();
   if (city && wantsLocal(question) && !query.toLowerCase().includes(city.toLowerCase())) {
     query = `${query.replace(/\b(near me|nearby|around me)\b/gi, '').trim()} ${city}`;
@@ -416,7 +424,7 @@ async function search(question, keys, provider, city) {
   }
   if (!domain && outcome.results.length < 3) {
     try {
-      const more = await searchWithFallback(freshQuery(question), { news: false, site: null, page }, keys, provider);
+      const more = await searchWithFallback(shaped(question), { news: false, site: null, page }, keys, provider);
       const seen = new Set(outcome.results.map((r) => r.url));
       outcome.results.push(...more.results.filter((r) => !seen.has(r.url)));
       outcome.summary = outcome.summary || more.summary;
@@ -437,7 +445,7 @@ async function search(question, keys, provider, city) {
   const asksAboutPast = /\b(19|20)\d{2}\b/.test(question) && !/\b2026\b/.test(question);
   const newest = newestDate(outcome.results);
   const stale = newest === null || Date.now() - newest > 30 * 24 * 3600 * 1000;
-  if (!domain && !asksAboutPast && stale && (news || isBreaking(question) || wantsArticles(question))) {
+  if (!domain && !evergreen && !asksAboutPast && stale && (news || isBreaking(question) || wantsArticles(question))) {
     try {
       const recent = await searchWithFallback(query, { news: true, site: null, page, recent: 'month' }, keys, provider);
       const seen = new Set(recent.results.map((r) => r.url));
@@ -514,6 +522,7 @@ function systemPrompt(extra, detailed) {
     `Today's date is ${today}.`,
     'Answer directly: lead with the answer, keep it short, no preamble, no closing notes or caveats unless they matter. Add detail only when asked.',
     "This app searches the web for you when a question needs it. Never say you can't browse or access the internet. If you don't know something, say so in one sentence.",
+    'Never mention "search results", "provided results" or "sources" in your answer: answer as if you simply know it.',
   ];
   if (detailed) lines.push('For this question the user switched on Detailed: give a full, thorough answer with the important specifics, organized with short headings or lists where it helps.');
   if (extra) lines.push(extra);

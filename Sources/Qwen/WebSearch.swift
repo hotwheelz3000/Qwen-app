@@ -98,9 +98,13 @@ enum WebSearch {
         // A short, plain question is already a good query: skip the model's rewrite (saves 3-5 s).
         let words = question.split(whereSeparator: \.isWhitespace).count
         let plain = words <= 8 && !question.contains("Follow-up:")
+        let evergreen = SearchDecision.isTimeless(question)
+        func shaped(_ text: String) -> String {
+            evergreen ? text.trimmingCharacters(in: CharacterSet(charactersIn: "?!.")) : freshQuery(text)
+        }
         var query = plain
-            ? freshQuery(question)
-            : await LlamaClient.searchQuery(for: question, away: away) ?? freshQuery(question)
+            ? shaped(question)
+            : await LlamaClient.searchQuery(for: question, away: away) ?? shaped(question)
         if let site {
             // The site goes in as a filter, so keep it out of the words.
             query = query.replacingOccurrences(of: site, with: "", options: .caseInsensitive)
@@ -126,7 +130,7 @@ enum WebSearch {
             // Up front, so they make the cut of results the model reads.
             outcome.results = Array(threads) + outcome.results
         }
-        if site == nil, outcome.results.count < 3, let more = try? await searchWithFallback(freshQuery(question), news: false, site: nil, page: page) {
+        if site == nil, outcome.results.count < 3, let more = try? await searchWithFallback(shaped(question), news: false, site: nil, page: page) {
             var seen = Set(outcome.results.map(\.url))
             outcome.results += more.results.filter { seen.insert($0.url).inserted }
             outcome.summary = outcome.summary ?? more.summary
@@ -147,7 +151,7 @@ enum WebSearch {
             && !question.contains(String(Calendar.current.component(.year, from: Date())))
         let newest = outcome.results.compactMap { parseDate($0.date) }.max()
         let stale = newest.map { Date().timeIntervalSince($0) > 30 * 24 * 3600 } ?? true
-        if site == nil, !asksAboutPast, stale, news || SearchDecision.wantsArticles(question),
+        if site == nil, !evergreen, !asksAboutPast, stale, news || SearchDecision.wantsArticles(question),
            let recent = try? await searchWithFallback(query, news: true, site: nil, page: page, recent: "month") {
             var seen = Set(recent.results.map(\.url))
             outcome.results = recent.results + outcome.results.filter { seen.insert($0.url).inserted }

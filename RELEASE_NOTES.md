@@ -1,1 +1,1 @@
-Smarter search: why/how/what-happened questions read the top articles in full; old results trigger a search of the past month; questions about several things search each one; at most two results per site and no content farms; your city is added to "near me" questions; and when sources disagree, the answer says so. Also: next-game answers and the message box clearing fix.
+Fixed: recipes and how-to questions no longer get mixed up with news searches, so "how do I make meatball salad" finds recipes again. Answers stop mentioning "the provided results".

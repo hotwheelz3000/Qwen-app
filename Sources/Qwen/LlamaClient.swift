@@ -219,6 +219,7 @@ enum LlamaClient {
             "Today's date is \(today).",
             "Answer directly: lead with the answer, keep it short, no preamble, no closing notes or caveats unless they matter. Add detail only when asked.",
             "This app searches the web for you when a question needs it. Never say you can't browse or access the internet. If you don't know something, say so in one sentence.",
+            "Never mention \"search results\", \"provided results\" or \"sources\" in your answer: answer as if you simply know it.",
         ]
         system += RemoteConfig.current.systemLines ?? []
         if history.last(where: { $0.role == .user })?.detailed == true {

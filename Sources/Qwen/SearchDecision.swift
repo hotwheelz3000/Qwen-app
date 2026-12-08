@@ -51,11 +51,21 @@ enum SearchDecision {
     }
 
     /// "Why / how / what happened" questions are answered from whole articles, not previews.
+    /// (Events, not how-tos: "how do I make…" is a recipe, "how does X work" is timeless.)
     static func wantsArticles(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
-        return trimmed.range(of: #"(?i)^(why|how (did|come|does|do|is|are|was)|what happened|what's going on|explain)\b"#,
+        guard !wantsPage(trimmed) else { return false }
+        return trimmed.range(of: #"(?i)^(why|how (did|come)|what happened|what's going on)\b"#,
                              options: .regularExpression) != nil
             || trimmed.range(of: #"(?i)\bwhy (is|are|did|was|were|does)\b"#, options: .regularExpression) != nil
+    }
+
+    /// Recipes, how-tos and other timeless asks: no "as of <month>" in the query, no news re-search.
+    static func isTimeless(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        return (wantsPage(trimmed) && !isBreaking(trimmed))
+            || trimmed.range(of: #"(?i)^(how (do|does|to|can|should)|what is (a|an)|define|explain)\b"#,
+                             options: .regularExpression) != nil
     }
 
     private static let localWords = [
