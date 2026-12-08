@@ -23,8 +23,9 @@ for pair in "brain.js:com.hotwheelz3000.qwen-brain" "control.js:com.hotwheelz300
             *.js) node --check "$TMP/$file" 2>/dev/null || { echo "skipping $file (doesn't parse)"; continue; } ;;
             *.sh) sh -n "$TMP/$file" 2>/dev/null || { echo "skipping $file (doesn't parse)"; continue; } ;;
         esac
-        cp "$TMP/$file" "$DIR/$file"
-        chmod 755 "$DIR/$file"
+        # Swap the file in with a rename: a script that's running (this one included) keeps
+        # reading its old copy instead of the new bytes mid-run.
+        cp "$TMP/$file" "$DIR/.$file.new" && chmod 755 "$DIR/.$file.new" && mv -f "$DIR/.$file.new" "$DIR/$file"
         echo "updated $file"
         [ -n "$agent" ] || continue
         launchctl print "$DOMAIN/$agent" >/dev/null 2>&1 || continue
