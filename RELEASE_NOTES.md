@@ -1,1 +1,1 @@
-Fixed: after speaking a question and tapping Send, the words no longer reappear in the message box. Also faster: no pause to decide whether to search, and the fast model uses every core on your Mac.
+Player stats straight from ESPN box scores, with the game: "how many points did Steph Curry score tonight" gives his full line and the final score. Fixed: words from the keyboard's mic no longer reappear in the box after Send.

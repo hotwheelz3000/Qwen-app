@@ -333,6 +333,19 @@ final class ChatStore {
                 return
             }
         }
+        // One player's line from ESPN's box scores, with the game it was in.
+        if reuseSources == nil, !forceSmart, RemoteConfig.current.espn != false,
+           let question = history.last(where: { $0.role == .user })?.content,
+           let ask = Sports.playerAsk(in: question) {
+            activity = "Checking ESPN…"
+            if let line = await Sports.playerAnswer(ask), !Task.isCancelled {
+                setModel("ESPN", replyID: replyID, in: conversationID)
+                setSearch(note: nil, sources: [line.source], replyID: replyID, in: conversationID)
+                append(line.text, to: replyID, in: conversationID)
+                finish(replyID: replyID, in: conversationID)
+                return
+            }
+        }
         // Scores come straight from ESPN (no Mac needed).
         if reuseSources == nil, !forceSmart, RemoteConfig.current.espn != false,
            let question = history.last(where: { $0.role == .user })?.content,

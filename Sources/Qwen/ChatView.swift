@@ -92,9 +92,20 @@ struct ChatView: View {
 
     private func send() {
         if dictation.isRecording { dictation.stop() }
+        let sent = draft
         store.send(draft, detailed: detailed)
         draft = ""
         detailed = false
+        // The keyboard's own dictation can put its final words back a moment after Send.
+        // If the box refills with what was just sent, clear it again.
+        Task {
+            for delay in [0.3, 0.8, 1.5] {
+                try? await Task.sleep(for: .seconds(delay))
+                let now = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+                let was = sent.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !now.isEmpty, was.hasPrefix(now) || now.hasPrefix(was) { draft = "" }
+            }
+        }
         sendCount += 1
     }
 }

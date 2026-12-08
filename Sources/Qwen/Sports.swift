@@ -140,6 +140,197 @@ enum Sports {
         let source: SearchResult
     }
 
+    // MARK: One player's line ("how many points did Steph Curry score tonight")
+
+    struct PlayerAsk: Sendable {
+        let name: String
+        let league: League
+        let date: Date
+        /// The day was said ("last night", "yesterday"): don't look at another day.
+        let dateGiven: Bool
+    }
+
+    static func playerAsk(in question: String) -> PlayerAsk? {
+        let lower = question.lowercased().replacingOccurrences(of: "’", with: "'")
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "?.!")))
+        let patterns = [
+            #"how many (?:points|rebounds|assists|threes|3s|3 pointers|boards|dimes) did (.+?) (?:score|have|get|grab|drop|make|put up|finish with)"#,
+            #"how (?:did|is) (.+?) (?:do|play|doing|playing)\b"#,
+            #"what did (.+?) (?:score|finish with|put up|have)"#,
+            #"^(.+?)(?:'s)? (?:stats|stat line|box score|points)\b"#,
+        ]
+        var name: String?
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern),
+                  let match = regex.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
+                  let range = Range(match.range(at: 1), in: lower)
+            else { continue }
+            name = String(lower[range])
+            break
+        }
+        guard var name else { return nil }
+        for word in ["tonight", "last night", "yesterday", "today", "in the game", "against the .*", "vs .*",
+                     "this season", "so far"] {
+            name = name.replacingOccurrences(of: #"\s*\b"# + word + #"$"#, with: "", options: .regularExpression)
+        }
+        name = name.trimmingCharacters(in: .whitespaces)
+        // A team ("how did the Knicks do") goes to the scoreboard instead.
+        let bare = name.replacingOccurrences(of: #"^the "#, with: "", options: .regularExpression)
+        guard name.count >= 3, name.split(separator: " ").count <= 4, teams[bare] == nil, !bare.hasPrefix("the "),
+              !["he", "she", "they", "it", "you", "i", "we"].contains(bare)
+        else { return nil }
+        // Basketball box scores only (NBA unless another league is named).
+        if ["nfl", "football", "mlb", "baseball", "nhl", "hockey", "soccer"].contains(where: { lower.contains($0) }) {
+            return nil
+        }
+        let key = lower.contains("wnba") ? "wnba" : lower.contains("college") ? "cbb" : "nba"
+        guard let league = leagues[key] else { return nil }
+
+        let calendar = Calendar.current
+        let now = Date()
+        let early = calendar.component(.hour, from: now) < 5
+        let today = early ? calendar.date(byAdding: .day, value: -1, to: now) ?? now : now
+        var date = today
+        var given = lower.contains("tonight") || lower.contains("today")
+        if lower.contains("last night") || lower.contains("yesterday") {
+            if !early { date = calendar.date(byAdding: .day, value: -1, to: today) ?? today }
+            given = true
+        }
+        return PlayerAsk(name: bare, league: league, date: date, dateGiven: given)
+    }
+
+    static func playerAnswer(_ ask: PlayerAsk) async -> Answer? {
+        if let found = await playerLine(ask, on: ask.date) { return found }
+        guard !ask.dateGiven, let earlier = Calendar.current.date(byAdding: .day, value: -1, to: ask.date) else { return nil }
+        return await playerLine(ask, on: earlier)
+    }
+
+    private struct Board: Decodable {
+        struct Event: Decodable {
+            struct Status: Decodable {
+                struct Kind: Decodable {
+                    let state: String?
+                    let shortDetail: String?
+                }
+                let type: Kind?
+            }
+            struct Competition: Decodable {
+                struct Competitor: Decodable {
+                    struct Team: Decodable { let shortDisplayName: String? }
+                    let homeAway: String?
+                    let score: String?
+                    let winner: Bool?
+                    let team: Team?
+                }
+                let competitors: [Competitor]?
+            }
+            let id: String
+            let status: Status?
+            let competitions: [Competition]?
+        }
+        let events: [Event]?
+    }
+
+    private struct Summary: Decodable {
+        struct Box: Decodable {
+            struct Side: Decodable {
+                struct Team: Decodable { let shortDisplayName: String? }
+                struct Group: Decodable {
+                    struct Player: Decodable {
+                        struct Person: Decodable { let displayName: String? }
+                        let athlete: Person?
+                        let stats: [String]?
+                        let didNotPlay: Bool?
+                        let reason: String?
+                    }
+                    let labels: [String]?
+                    let athletes: [Player]?
+                }
+                let team: Team?
+                let statistics: [Group]?
+            }
+            let players: [Side]?
+        }
+        let boxscore: Box?
+    }
+
+    private static func playerLine(_ ask: PlayerAsk, on date: Date) async -> Answer? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMdd"
+        let base = "https://site.api.espn.com/apis/site/v2/sports/\(ask.league.path)"
+        guard let boardURL = URL(string: "\(base)/scoreboard?dates=\(formatter.string(from: date))"),
+              let (data, _) = try? await URLSession.shared.data(from: boardURL),
+              let board = try? JSONDecoder().decode(Board.self, from: data)
+        else { return nil }
+        let games = (board.events ?? []).filter { $0.status?.type?.state != "pre" }
+        let tokens = ask.name.split(separator: " ").map(String.init)
+
+        // Every game's box score at once; the first one with the player wins.
+        let found: (Board.Event, Summary.Box.Side, Summary.Box.Side.Group.Player, [String])? = await withTaskGroup(
+            of: (Board.Event, Summary.Box.Side, Summary.Box.Side.Group.Player, [String])?.self
+        ) { group in
+            for game in games {
+                group.addTask {
+                    guard let url = URL(string: "\(base)/summary?event=\(game.id)"),
+                          let (data, _) = try? await URLSession.shared.data(from: url),
+                          let summary = try? JSONDecoder().decode(Summary.self, from: data)
+                    else { return nil }
+                    for side in summary.boxscore?.players ?? [] {
+                        for stats in side.statistics ?? [] {
+                            for player in stats.athletes ?? [] {
+                                let full = (player.athlete?.displayName ?? "").lowercased()
+                                if tokens.allSatisfy({ full.contains($0) }) {
+                                    return (game, side, player, stats.labels ?? [])
+                                }
+                            }
+                        }
+                    }
+                    return nil
+                }
+            }
+            for await result in group where result != nil {
+                group.cancelAll()
+                return result
+            }
+            return nil
+        }
+        guard let (game, side, player, labels) = found else { return nil }
+
+        let name = player.athlete?.displayName ?? ask.name.capitalized
+        var text = "**\(name)**"
+        if player.didNotPlay == true {
+            text += " didn't play" + (player.reason.map { " (\($0.lowercased()))" } ?? "") + "."
+        } else if let stats = player.stats, !stats.isEmpty {
+            func value(_ label: String) -> String? {
+                labels.firstIndex(of: label).flatMap { stats.indices.contains($0) ? stats[$0] : nil }
+            }
+            var line = ["PTS", "REB", "AST"].compactMap { label in value(label).map { "\($0) \(label)" } }
+            if let steals = value("STL"), steals != "0" { line.append("\(steals) STL") }
+            if let blocks = value("BLK"), blocks != "0" { line.append("\(blocks) BLK") }
+            text += ": " + line.joined(separator: ", ")
+            let shooting = [value("FG").map { "\($0) FG" }, value("3PT").map { "\($0) 3PT" }].compactMap { $0 }
+            if !shooting.isEmpty { text += " (" + shooting.joined(separator: ", ") + ")" }
+            if let minutes = value("MIN") { text += " in \(minutes) min" }
+            text += "."
+        }
+
+        // The game: winner first and bold once it's over.
+        let teams = game.competitions?.first?.competitors ?? []
+        let state = game.status?.type?.state ?? ""
+        let mine = side.team?.shortDisplayName ?? ""
+        let opponent = teams.first { $0.team?.shortDisplayName != mine }?.team?.shortDisplayName ?? "?"
+        let ordered = state == "post" ? teams.sorted { ($0.winner == true) && ($1.winner != true) } : teams
+        let score = ordered.map { competitor -> String in
+            let text = "\(competitor.team?.shortDisplayName ?? "?") \(competitor.score ?? "-")"
+            return state == "post" && competitor.winner == true ? "**\(text)**" : text
+        }.joined(separator: ", ")
+        let day = date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
+        text += "\n\n\(mine) vs \(opponent), \(day): \(score) · \(game.status?.type?.shortDetail ?? "")"
+        let link = "https://www.espn.com/\(ask.league.site)/game/_/gameId/\(game.id)"
+        return Answer(text: text, source: SearchResult(title: "ESPN box score", url: link, snippet: "", date: nil))
+    }
+
     /// Nicknames whose ESPN name is spelled differently.
     private static let clubAliases: [String: String] = [
         "man city": "manchester city", "man united": "manchester united", "man utd": "manchester united",
