@@ -1,1 +1,1 @@
-Fixed: recipes and how-to questions no longer get mixed up with news searches, so "how do I make meatball salad" finds recipes again. Answers stop mentioning "the provided results".
+Better answers (on your Mac, via Update Mac now): each question follows one plan for its type, so fixes can't break other kinds of questions; answers that give up search again before you see them; why/what-happened questions use the smarter model and a deeper search; answers name their main source. Every change is now tested against real questions before it ships.

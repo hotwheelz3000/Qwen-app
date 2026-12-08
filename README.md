@@ -15,6 +15,7 @@ An iPhone chat app for the local model running on my iMac with [llama-mc](https:
 - ESPN also covers soccer (Premier League, MLS, Champions League, La Liga, Serie A, Bundesliga, Ligue 1, Liga MX), Formula 1 and UFC.
 - Weather straight from Open-Meteo, with sunrise, sunset, UV and air quality (free, no key): today, tomorrow, a weekday, the weekend or the week, for the city you name or the one in Memory. About a second, no Mac needed.
 - Memory: "remember …", "forget …", "what do you remember?" in chat, or the Memory section in Settings. Kept on the phone and sent with each question; your city is used for the weather.
+- Search playbook (Mac brain): every question gets one type (recipe, event, scores, local, product, explain, site, fact) and that type's plan decides the search: date in the query, news first, pages to read, freshness check, Tavily's thorough mode, Reddit, city, and which model answers. An answer that gives up ("I couldn't find…") is held back and searched again before you see it; answers end with the main source ("— per LA Times"). `scripts/test-brain.js` checks real questions against the playbook on every push, and the build stops if one would be misfiled. Every bad answer becomes a new case there.
 - Update Mac now (Settings → Server): runs the Mac's updater right away through the helper and shows what changed.
 - The status line shows BRAIN when the Mac brain is answering.
 - Conversions and time zones answered instantly on the phone: "5 miles in km", "350F to C", "2 cups in ml", "what time is it in Tokyo", "3pm LA in London".
