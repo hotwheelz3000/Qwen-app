@@ -26,6 +26,8 @@ struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     var calculated: Bool?
     /// Which model wrote it, e.g. "QWEN3 4B", shown in its readout.
     var model: String?
+    /// 👎 was tapped on this reply.
+    var flagged: Bool?
 }
 
 struct ReplyStats: Codable, Hashable, Sendable {

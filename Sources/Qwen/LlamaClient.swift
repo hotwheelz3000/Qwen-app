@@ -103,6 +103,32 @@ enum LlamaClient {
         return try JSONDecoder().decode(UpdateResult.self, from: data)
     }
 
+    /// 👎: sends the question and answer to the brain, which saves them with what it did.
+    /// Returns the brain's trace as readable lines (empty if the brain had none).
+    static func sendFeedback(question: String, answer: String, model: String?, away: Bool) async throws -> [String] {
+        guard let url = ServerSettings.brainEndpoint("/feedback", away: away) else { throw LlamaError.noServer }
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        authorize(&request)
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "question": question, "answer": answer, "model": model ?? "",
+        ])
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw LlamaError.http(0, "") }
+        guard let body = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let trace = body["trace"] as? [String: Any]
+        else { return [] }
+        return trace.keys.sorted().compactMap { key in
+            guard let value = trace[key], !(value is NSNull) else { return nil }
+            if let list = value as? [Any] { return "\(key): " + list.map { "\($0)" }.joined(separator: ", ") }
+            if let nested = value as? [String: Any] {
+                return "\(key): " + nested.map { "\($0.key)=\($0.value)" }.sorted().joined(separator: "; ")
+            }
+            return "\(key): \(value)"
+        }
+    }
+
     /// The brain on the Mac answers /health (it isn't there until the Mac installer has run).
     static func brainOnline(away: Bool) async -> Bool {
         guard let url = ServerSettings.brainEndpoint("/health", away: away) else { return false }
@@ -217,10 +243,20 @@ enum LlamaClient {
         let today = Date().formatted(date: .complete, time: .omitted)
         var system = [
             "Today's date is \(today).",
-            "Answer directly: lead with the answer, keep it short, no preamble, no closing notes or caveats unless they matter. Add detail only when asked.",
+            "Talk like a friendly, sharp person texting a friend: natural, warm, plain words. Lead with the answer and keep it short; add detail only when asked. No preamble, no closing notes or caveats unless they matter.",
+            "Use a list only for several items (games, steps, ingredients); otherwise write normal sentences.",
+            "Remember the conversation: when the user reacts to or asks about something you said, reply to that, like a person would.",
             "This app searches the web for you when a question needs it. Never say you can't browse or access the internet. If you don't know something, say so in one sentence.",
             "Never mention \"search results\", \"provided results\" or \"sources\" in your answer: answer as if you simply know it.",
         ]
+        switch Conversation.kind(of: history) {
+        case .reaction:
+            system.append("The user is reacting to your last answer. Reply naturally in one or two sentences from the conversation (confirm, add a quick relevant detail, or answer what they're getting at). Don't repeat the whole answer.")
+        case .aboutLast:
+            system.append("The user is asking about your last answer. Answer from the conversation in a sentence or two. If the conversation truly doesn't have it, say so briefly.")
+        default:
+            break
+        }
         system += RemoteConfig.current.systemLines ?? []
         if history.last(where: { $0.role == .user })?.detailed == true {
             system.append("For this question the user switched on Detailed: give a full, thorough answer with the important specifics, organized with short headings or lists where it helps.")

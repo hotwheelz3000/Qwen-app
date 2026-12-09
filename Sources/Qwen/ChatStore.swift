@@ -22,6 +22,8 @@ final class ChatStore {
     var controlError: String?
     /// "Update Mac now": running, and what it said.
     var updating = false
+    /// A short note shown at the bottom of the chat for a few seconds (after 👎).
+    var toast: String?
     var updateMessage: String?
     /// True when the home address didn't answer and the Tailscale (away) address did.
     var usingAway = false
@@ -138,6 +140,40 @@ final class ChatStore {
             status = helperState.running ? .starting : .stopped
         } else {
             status = serverStatus
+        }
+    }
+
+    /// 👎 on a reply: saved on the Mac with what the brain did, and a report is copied to paste to Claude.
+    func flag(_ messageID: UUID, in conversationID: UUID) async {
+        guard let index = index(of: conversationID),
+              let row = conversations[index].messages.firstIndex(where: { $0.id == messageID })
+        else { return }
+        let reply = conversations[index].messages[row]
+        let question = conversations[index].messages[..<row].last(where: { $0.role == .user })?.content ?? ""
+        conversations[index].messages[row].flagged = true
+        save()
+        var trace: [String] = []
+        var saved = false
+        if brainOnline {
+            if let lines = try? await LlamaClient.sendFeedback(
+                question: question, answer: reply.content, model: reply.model, away: usingAway
+            ) {
+                trace = lines
+                saved = true
+            }
+        }
+        var report = ["Qwen 👎", "Q: \(question)", "A: \(reply.content)", "Answered by: \(reply.model ?? modelLabel)"]
+        if let sources = reply.sources, !sources.isEmpty {
+            report.append("Sources: " + sources.prefix(6).map(\.url).joined(separator: ", "))
+        }
+        if !trace.isEmpty { report.append("Brain did:\n" + trace.joined(separator: "\n")) }
+        #if canImport(UIKit)
+        UIPasteboard.general.string = report.joined(separator: "\n")
+        #endif
+        toast = saved ? "Saved on your Mac. Report copied: paste it to Claude." : "Report copied: paste it to Claude."
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            toast = nil
         }
     }
 
@@ -427,7 +463,11 @@ final class ChatStore {
                 var searchContext: String?
                 var sources = reuseSources?.results
                 var summary = reuseSources?.summary
-                if sources == nil, WebSearch.autoEnabled, let query = SearchDecision.searchQuestion(from: history) {
+                // Reactions and questions about the last answer are answered from the chat.
+                let kind = Conversation.kind(of: history)
+                let talking = kind == .reaction || kind == .aboutLast
+                if sources == nil, WebSearch.autoEnabled, !talking,
+                   let query = SearchDecision.searchQuestion(from: history, kind: kind) {
                     activity = "Thinking…"
                     if await SearchDecision.needsSearch(query, away: usingAway) {
                         activity = "Searching the web…"

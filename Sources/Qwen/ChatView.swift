@@ -40,7 +40,10 @@ struct ChatView: View {
                                     message: message,
                                     isStreaming: isStreaming && message.id == messages.last?.id,
                                     isLast: message.id == messages.last?.id,
-                                    onRetry: { if let id = conversationID { store.retry(in: id) } }
+                                    onRetry: { if let id = conversationID { store.retry(in: id) } },
+                                    onFlag: {
+                                        if let id = conversationID { Task { await store.flag(message.id, in: id) } }
+                                    }
                                 )
                                 .id(message.id)
                                 .transition(.asymmetric(
@@ -68,6 +71,21 @@ struct ChatView: View {
         }
         .animation(Theme.enter, value: messages.isEmpty)
         .background(Theme.background.ignoresSafeArea())
+        .overlay(alignment: .bottom) {
+            if let toast = store.toast {
+                Text(toast)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.text)
+                    .padding(.horizontal, Theme.space4)
+                    .padding(.vertical, Theme.space2)
+                    .background(Theme.raised, in: Capsule())
+                    .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+                    .padding(.bottom, Theme.space3)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+        }
+        .animation(Theme.enter, value: store.toast)
         .safeAreaInset(edge: .bottom) {
             Composer(
                 draft: $draft,
@@ -181,6 +199,7 @@ struct MessageRow: View {
     let isStreaming: Bool
     let isLast: Bool
     let onRetry: () -> Void
+    let onFlag: () -> Void
 
     @Environment(ChatStore.self) private var store
     @State private var copied = false
@@ -323,6 +342,16 @@ struct MessageRow: View {
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel(speaking ? "Stop reading" : "Read aloud")
+
+                Button(action: onFlag) {
+                    Image(systemName: message.flagged == true ? "hand.thumbsdown.fill" : "hand.thumbsdown")
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: Theme.controlSize, height: Theme.controlSize)
+                        .contentShape(Rectangle())
+                }
+                .disabled(message.flagged == true)
+                .sensoryFeedback(.impact, trigger: message.flagged == true)
+                .accessibilityLabel(message.flagged == true ? "Reported" : "Bad answer")
             }
             if isLast {
                 Button(action: onRetry) {

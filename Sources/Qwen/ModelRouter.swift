@@ -21,6 +21,10 @@ enum ModelRouter {
         if pageText { return .fast }
         guard let last = history.last(where: { $0.role == .user })?.content.lowercased() else { return .smart }
         if searched {
+            // Something that happened ("why is…", "what happened"): read with the 9B, like the brain.
+            if SearchDecision.wantsArticles(last) || SearchDecision.isBreaking(last) && !SearchDecision.wantsPage(last) {
+                return .smart
+            }
             let reading = ["recipe", "steps", "list", "how to"]
             let phrases = smartPhrases.filter { !reading.contains($0) }
             if phrases.contains(where: { last.contains($0) }) { return .smart }

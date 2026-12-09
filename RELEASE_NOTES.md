@@ -1,1 +1,1 @@
-More conversational (on your Mac, via Update Mac now): reactions like "that's it?" or "wow" and questions about the last answer get a natural reply from the chat instead of a new search, and answers read more like a person texting.
+👎 under replies: saves what went wrong on your Mac and copies a report you can paste to Claude. More conversational even when your Mac's brain is off: reactions and questions about the last answer are answered from the chat. Tap Update Mac now for the brain side.

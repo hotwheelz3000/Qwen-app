@@ -17,7 +17,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-const VERSION = '12';
+const VERSION = '13';
 const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
 const SMART = 'http://127.0.0.1:8080';
 const FAST = 'http://127.0.0.1:8082';
@@ -597,6 +597,39 @@ function pickTier(messages, searched, pageText) {
   return 'fast';
 }
 
+// ---------- What the brain did, for the 👎 button ----------
+//
+// The last 30 answers' traces (kind of message, plan, query, results, retry), keyed by the
+// user's question. A 👎 in the app sends the question and answer; the brain adds its trace and
+// saves it all to ~/.qwen-app/feedback.jsonl, which becomes a new case in scripts/test-brain.js.
+const traces = new Map();
+function remember(question, trace) {
+  if (!question) return;
+  traces.delete(question);
+  traces.set(question, { at: new Date().toISOString(), version: VERSION, ...trace });
+  while (traces.size > 30) traces.delete(traces.keys().next().value);
+}
+
+async function feedback(req, res) {
+  let raw = '';
+  for await (const chunk of req) raw += chunk;
+  const body = JSON.parse(raw || '{}');
+  const question = String(body.question || '').slice(0, 2000);
+  const entry = {
+    at: new Date().toISOString(),
+    question,
+    answer: String(body.answer || '').slice(0, 4000),
+    model: body.model || null,
+    note: body.note || null,
+    trace: traces.get(question) || null,
+  };
+  const file = path.join(os.homedir(), '.qwen-app', 'feedback.jsonl');
+  fs.appendFileSync(file, `${JSON.stringify(entry)}\n`);
+  log(`[feedback] ${JSON.stringify(question.slice(0, 120))}`);
+  res.writeHead(200, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ ok: true, trace: entry.trace }));
+}
+
 // ---------- The chat endpoint ----------
 
 function systemPrompt(extra, detailed, kind) {
@@ -717,6 +750,8 @@ async function chat(req, res) {
   const question = talk ? null : searchQuestion(history, kind);
   const plan = question ? planFor(question) : { type: 'chat', ...PLAYBOOK.fact, tier: 'fast' };
   log(`[turn] ${kind}${question ? ` -> ${plan.type}` : ''}`);
+  const asked = String([...history].reverse().find((m) => m.role === 'user')?.content || '');
+  const trace = { kind, plan: question ? plan.type : null, searchFor: question };
   let sources = options.reuse?.sources || null;
   let summary = options.reuse?.summary || null;
   let note = null;
@@ -731,6 +766,8 @@ async function chat(req, res) {
         summary = outcome.summary;
         searchedNow = true;
         log(`[${plan.type}] ${JSON.stringify(question.slice(0, 120))} -> ${JSON.stringify(outcome.query)} (${sources.length} results)`);
+        trace.query = outcome.query;
+        trace.results = sources.slice(0, 8).map((r) => r.url);
         if (!sources.length) note = 'No web results found.';
       } catch (error) {
         note = String(error.message || error);
@@ -761,6 +798,8 @@ async function chat(req, res) {
     const name = list && list.length ? sourceName(list[0].url) : null;
     return name && plan.type !== 'chat' ? `\n\n— per ${name}` : '';
   };
+  trace.model = chosen;
+  remember(asked, trace);
   meta({ model: await modelName(base), sources: shown(sources), summary, note, activity: null });
 
   const isClosed = () => closed;
@@ -776,6 +815,8 @@ async function chat(req, res) {
       sources = [...again.results, ...sources.filter((r) => !seen.has(r.url))];
       summary = again.summary || summary;
       log(`[${plan.type}] retry -> ${JSON.stringify(again.query)} (${again.results.length} results)`);
+      trace.retry = { query: again.query, results: again.results.slice(0, 8).map((r) => r.url) };
+      remember(asked, trace);
     } catch { /* answer from what we have */ }
     const smart = SMART;
     meta({ model: await modelName(smart), sources: shown(sources), summary, note: null, activity: null });
@@ -797,6 +838,7 @@ const server = http.createServer(async (req, res) => {
       return res.end(JSON.stringify({ ok: true, version: VERSION }));
     }
     if (req.method === 'POST' && url === '/v1/chat/completions') return await chat(req, res);
+    if (req.method === 'POST' && url === '/feedback') return await feedback(req, res);
     res.writeHead(404, { 'Content-Type': 'application/json' });
     return res.end('{"error":"not found"}');
   } catch (error) {
