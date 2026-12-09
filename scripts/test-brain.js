@@ -99,7 +99,7 @@ const kinds = [
   ['https://www.quora.com/What-is', 'forum'], ['https://www.nba.com/warriors/schedule', 'official'],
 ];
 
-// Ranking and credit on made-up results: [question, results, first url expected, credit expected, urls that must be gone]
+// Ranking on made-up results: [question, results, first url expected, (unused), urls that must be gone]
 const R = (url, title, date) => ({ url, title, snippet: title, date: date || null });
 const strawberries = [
   R('https://www.reddit.com/r/gardening/a', 'Best state to grow strawberries?'),
@@ -119,12 +119,10 @@ const warriors = [
   R('https://www.nba.com/warriors/news/y', 'Warriors top Lakers behind Curry', '2026-12-07'),
   R('https://apnews.com/article/warriors-lakers', 'Curry leads Warriors past Lakers', '2026-12-07'),
 ];
-const onlyForums = [R('https://www.reddit.com/r/x/a', 'strawberries California'), R('https://www.reddit.com/r/x/b', 'strawberry state')];
 const ranking = [
   ['The best state to grow strawberries', strawberries, 'https://www.nass.usda.gov/strawberries', '— per USDA', ['reddit.com']],
   ['best budget headphones', headphones, 'https://www.rtings.com/headphones/best/budget', '— per RTINGS and Reddit users', []],
   ['Warriors Lakers score Curry', warriors, null, null, ['nhl.com/kings']],
-  ['The best state to grow strawberries', onlyForums, null, '— per Reddit users', []],
 ];
 
 let failed = 0;
@@ -169,19 +167,34 @@ for (const [question, ok, why] of queries) {
     const plan = brain.planFor(question);
     const list = brain.ranked(results, plan, question);
     if (first && list[0]?.url !== first) fail(`"${question}" ranked ${list[0]?.url} first, expected ${first}`);
-    const line = brain.creditLine(list, plan).trim();
-    if (credit && line !== credit) fail(`"${question}" credit was "${line}", expected "${credit}"`);
     for (const g of gone) {
       const top = list.slice(0, 3).map((r) => r.url);
       if (top.some((u) => u.includes(g))) fail(`"${question}" kept ${g} in the top results`);
     }
   }
+  // Check before answering: a covered fact skips the model check; a thin one doesn't.
+  if (!brain.looksCovered('The best state to grow strawberries', strawberries.slice(3), 'California grows about 90% of US strawberries.')) {
+    fail('a covered fact question would still be checked (slower for nothing)');
+  }
+  if (brain.looksCovered('Who replaced the Warriors coach after the trade', [R('https://someblog.net/x', 'NBA rumors roundup')], null)) {
+    fail('thin off-topic results were treated as enough');
+  }
+  const verdicts = [
+    ['ENOUGH', 'enough'], ['READ 2', 'read'], ['SEARCH USDA strawberry production by state 2025', 'search'],
+    ['<think>hmm</think>\nSEARCH roscoes closing date', 'search'], ['garbage', 'enough'], ['READ 9', 'enough'],
+  ];
+  for (const [reply, expected] of verdicts) {
+    const v = brain.parseVerdict(reply, 5);
+    const got = v.enough ? 'enough' : v.read !== undefined ? 'read' : 'search';
+    if (got !== expected) fail(`verdict "${reply}" read as ${got}, expected ${expected}`);
+  }
+  if (/hands down|undisputed/i.test(brain.ANSWER_STYLE) && !/no hype/i.test(brain.ANSWER_STYLE)) fail('answer style lost its no-hype rule');
   const syndicated = brain.deduped([R('https://a.com/1', 'Roscoe\'s Chicken and Waffles to close Hollywood location - AP'),
     R('https://b.com/2', 'Roscoe\'s Chicken and Waffles to close Hollywood location | KTLA')]);
   if (syndicated.length !== 1) fail('the same story on two sites was kept twice');
 
   const total = cases.length + queries.length + searching.length + followUps.length + turns.length + 2
-    + kinds.length + ranking.length + 1;
+    + kinds.length + ranking.length + 1 + 2 + 6 + 1;
   if (failed) {
     console.log(`\n${failed} of ${total} checks failed.`);
     process.exit(1);

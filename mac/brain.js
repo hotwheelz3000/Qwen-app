@@ -17,7 +17,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-const VERSION = '15';
+const VERSION = '17';
 const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
 const SMART = 'http://127.0.0.1:8080';
 const FAST = 'http://127.0.0.1:8082';
@@ -492,26 +492,6 @@ function deduped(results) {
   });
 }
 
-// "— per USDA": the most trusted source the answer was given (the first five), in plain words.
-// Opinion answers that lean on forums say so ("per RTINGS and Reddit users"); a fact backed only
-// by forums says "per Reddit users" so it reads as what people say, not as a fact.
-function creditLine(list, plan) {
-  if (!list || !list.length || plan.type === 'chat') return '';
-  const top = list.slice(0, 5);
-  const best = [...top].sort((a, b) => KINDS.indexOf(trustOf(a.url)) - KINDS.indexOf(trustOf(b.url)))[0];
-  const kind = trustOf(best.url);
-  const label = (r) => (trustOf(r.url) === 'forum' ? forumName(r.url) : sourceName(r.url));
-  if (kind === 'forum') return `\n\n— per ${label(best)}`;
-  const forum = plan.forums === 'mix' ? top.find((r) => trustOf(r.url) === 'forum') : null;
-  const name = sourceName(best.url);
-  if (!name) return '';
-  return forum ? `\n\n— per ${name} and ${label(forum)}` : `\n\n— per ${name}`;
-}
-function forumName(url) {
-  const name = sourceName(url) || 'forums';
-  return /^(Reddit|Quora)$/.test(name) ? `${name} users` : `posts on ${name}`;
-}
-
 // "Why / how / what happened" questions are answered from whole articles, not previews.
 // (Events, not how-tos: "how do I make…" is a recipe, "how does X work" is timeless.)
 const wantsArticles = (text) => !wantsPage(text)
@@ -702,6 +682,108 @@ async function search(question, keys, provider, city, plan = planFor(question), 
   return outcome;
 }
 
+// ---------- Check before answering (the way Claude searches) ----------
+//
+// After the first search, the fast model reads the previews and decides: enough to answer every
+// part with the actual name / number / date, or read one page in full, or search again for what's
+// missing (a different wording, or the detail that decides between two possible answers). At most
+// two extra rounds, about 3-6 s each, and only when a cheap check says the results may fall short.
+// The app does the same when it searches by itself (WebSearch.refine); check-parity.js keeps the
+// rules below identical on both sides.
+const ASSESS_RULES = 'You check web search results before a question is answered. Decide if the results contain the specific facts the question needs: every part of it, with the actual name, number or date. Reply with exactly one line. ENOUGH if they do. READ n if result n probably has the answer on its page but the preview cuts it off. SEARCH followed by a new 2 to 8 word web search for what is missing. If the results point to different answers, search for the detail that decides between them. Use different words from the searches already tried.';
+const REFINE_TYPES = ['fact', 'explain', 'event'];
+
+// Cheap check (no model): the top results mention what the question is about, a trusted source is
+// among them, and there is a summary or the question is short. Then the first search is enough.
+function looksCovered(question, results, summary) {
+  const words = keyWords(question);
+  const top = results.slice(0, 3);
+  if (!top.length) return false;
+  const text = ` ${[...wordsOf(`${top.map((r) => `${r.title} ${r.snippet || ''}`).join(' ')} ${summary || ''}`)]
+    .map((w) => w.replace(/(ies|es|s)$/, '')).join(' ')} `;
+  const coverage = words.length ? words.filter((w) => text.includes(` ${w}`)).length / words.length : 1;
+  const short = question.split(/\s+/).filter(Boolean).length <= 8;
+  return coverage >= 0.75 && top.some((r) => isTrusted(r.url)) && (Boolean(summary) || short);
+}
+
+function parseVerdict(reply, count) {
+  const line = String(reply || '').replace(/<think>[\s\S]*?<\/think>/g, '').trim().split('\n')[0].trim();
+  const read = line.match(/^READ\s*\[?(\d)/i);
+  if (read && Number(read[1]) >= 1 && Number(read[1]) <= count) return { read: Number(read[1]) - 1 };
+  const again = line.match(/^SEARCH[:\s]+(.{3,100})/i);
+  if (again) return { search: again[1].replace(/["'`]/g, '').trim() };
+  return { enough: true };
+}
+
+async function assess(question, results, summary, tried) {
+  const lines = [`Today is ${dayString(new Date())}.`, `Question: ${question.replace(/\n+Follow-up:\s*/, ' ')}`,
+    `Searches tried: ${tried.join('; ')}`];
+  if (summary) lines.push(`Summary: ${summary.slice(0, 200)}`);
+  lines.push('Results:');
+  results.slice(0, 5).forEach((r, i) => {
+    let host = '';
+    try { host = new URL(r.url).host.replace(/^www\./, ''); } catch { /* none */ }
+    lines.push(`[${i + 1}] ${r.title} (${host}, ${trustOf(r.url)}${r.date ? `, ${r.date}` : ''}): ${String(r.snippet || '').slice(0, 180)}`);
+  });
+  return parseVerdict(await complete(ASSESS_RULES, lines.join('\n'), 24), Math.min(results.length, 5));
+}
+
+// One page in full (Tavily extract, else Firecrawl scrape), for READ.
+async function readPage(url, keys) {
+  try {
+    if (keys.tavily) {
+      const data = await post('https://api.tavily.com/extract', { Authorization: `Bearer ${keys.tavily}` },
+        { urls: [url], format: 'markdown' }, 15000);
+      const text = data.results?.[0]?.raw_content;
+      if (text) return text;
+    }
+    if (keys.firecrawl) {
+      const data = await post('https://api.firecrawl.dev/v2/scrape', { Authorization: `Bearer ${keys.firecrawl}` },
+        { url, formats: ['markdown'] }, 20000);
+      if (data.data?.markdown) return data.data.markdown;
+    }
+  } catch { /* the preview will do */ }
+  return null;
+}
+
+async function refine(question, outcome, keys, provider, plan, progress) {
+  if (!REFINE_TYPES.includes(plan.type) || !outcome.results.length) return outcome;
+  if (looksCovered(question, outcome.results, outcome.summary)) return outcome;
+  const tried = [outcome.query];
+  const started = Date.now();
+  for (let round = 0; round < 2 && Date.now() - started < 20000; round += 1) {
+    progress('Checking the results…');
+    const verdict = await assess(question, outcome.results, outcome.summary, tried);
+    if (verdict.enough) break;
+    if (verdict.read !== undefined) {
+      const pick = outcome.results[verdict.read];
+      if (!pick || (pick.content || '').length > 400) break;
+      progress(`Reading ${sourceName(pick.url) || 'the page'}…`);
+      const text = await readPage(pick.url, keys);
+      if (!text) break;
+      outcome.results = [{ ...pick, content: text }, ...outcome.results.filter((r) => r !== pick)];
+      outcome.refined = [...(outcome.refined || []), `read ${pick.url}`];
+      break; // a full page is the most there is to read
+    }
+    if (verdict.search) {
+      if (tried.some((q) => q.toLowerCase() === verdict.search.toLowerCase())) break;
+      tried.push(verdict.search);
+      progress(`Searching ${verdict.search}…`);
+      try {
+        const more = await searchWithFallback(plan.fresh ? freshQuery(verdict.search) : verdict.search,
+          { news: plan.news, site: null, page: false, deep: false }, keys, provider);
+        const seen = new Set(outcome.results.map((r) => r.url));
+        const fresh = more.results.filter((r) => !seen.has(r.url));
+        if (!fresh.length) break;
+        outcome.results = diversified(deduped(ranked([...fresh, ...outcome.results], plan, `${question} ${verdict.search}`)));
+        outcome.summary = outcome.summary || more.summary;
+        outcome.refined = [...(outcome.refined || []), verdict.search];
+      } catch { break; }
+    }
+  }
+  return outcome;
+}
+
 function cleanPage(text, limit = 3000) {
   let page = text.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
     .replace(/https?:\/\/\S+/g, '').replace(/<[^>]+>/g, '');
@@ -734,7 +816,7 @@ function context(results, summary, detailed) {
   lines.push('If reliable sources genuinely disagree on something that matters to the answer, say so in one short sentence, naming the sources (e.g. "ESPN says X; newer reports say Y").');
   lines.push(detailed
     ? 'Answer the question below from these results in full detail: the important specifics, organized clearly.'
-    : 'Answer the question below from these results, in one to three sentences.');
+    : ANSWER_LENGTH);
   lines.push('If it asks for scores or results: list every game you find, one per line (winner first with the score), not just one.');
   lines.push("If it asks for a recipe, steps or instructions: pick the single best result that has the full page text and give its complete recipe or steps (ingredients with amounts, then numbered steps). Don't summarize or compare several options.");
   lines.push("No citation markers. Never mention \"search results\" or \"the provided sources\": just answer. If they don't answer it, say in one sentence that you couldn't find it, and what you did find if it's close.");
@@ -850,11 +932,15 @@ async function feedback(req, res) {
 
 // ---------- The chat endpoint ----------
 
+// How every answer is written (the app has the same lines; check-parity.js keeps them identical).
+const ANSWER_STYLE = 'Answer like a knowledgeable friend, in plain words. Put the answer itself in the first sentence. Then give the reason with two or three real specifics (numbers, places, names). If it helps, add one short line on the runner-up or other context. If something about the user (like where they live) makes it useful, end with a short practical tip for them; otherwise skip it. Short paragraphs, no hype words (hands down, undisputed, game changer), no preamble, and no closing questions or caveats unless they matter. A simple fact can be one sentence.';
+const ANSWER_LENGTH = 'Answer the question below from these results in that style: a simple fact in a sentence or two, anything else in at most three short paragraphs.';
+
 function systemPrompt(extra, detailed, kind) {
   const today = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
   const lines = [
     `Today's date is ${today}.`,
-    'Talk like a friendly, sharp person texting a friend: natural, warm, plain words. Lead with the answer and keep it short; add detail only when asked. No preamble, no closing notes or caveats unless they matter.',
+    ANSWER_STYLE,
     'Use a list only for several items (games, steps, ingredients); otherwise write normal sentences.',
     'Remember the conversation: when the user reacts to or asks about something you said, reply to that, like a person would.',
     "This app searches the web for you when a question needs it. Never say you can't browse or access the internet. If you don't know something, say so in one sentence.",
@@ -1001,12 +1087,14 @@ async function chat(req, res) {
     if (await needsSearch(question, options.searchAlways !== false)) {
       meta({ activity: 'Searching the web…' });
       try {
-        const outcome = await search(question, keys, provider, city, plan);
+        const outcome = await refine(question, await search(question, keys, provider, city, plan), keys, provider, plan,
+          (text) => meta({ activity: text }));
         sources = outcome.results;
         summary = outcome.summary;
         searchedNow = true;
         log(`[${plan.type}] ${JSON.stringify(question.slice(0, 120))} -> ${JSON.stringify(outcome.query)} (${sources.length} results)`);
         trace.query = outcome.query;
+        if (outcome.refined) { trace.refined = outcome.refined; log(`[${plan.type}] checked -> ${JSON.stringify(outcome.refined)}`); }
         trace.results = sources.slice(0, 8).map((r) => r.url);
         if (!sources.length) note = 'No web results found.';
       } catch (error) {
@@ -1035,21 +1123,13 @@ async function chat(req, res) {
   if (chosen === 'fast' && !(await online(FAST))) chosen = 'smart';
   const base = chosen === 'fast' ? FAST : SMART;
   const shown = (list) => (list && list.length ? list.map(({ content, ...rest }) => rest) : null);
-  const credit = (list) => {
-    if (!list || !list.length) return '';
-    if (researching) {
-      const names = [...new Set(list.map((r) => sourceName(r.url)).filter(Boolean))].slice(0, 4);
-      return names.length ? `\n\n— from ${names.slice(0, -1).join(', ')}${names.length > 1 ? ' and ' : ''}${names[names.length - 1]}` : '';
-    }
-    return creditLine(list, plan);
-  };
   trace.model = chosen;
   remember(asked, trace);
   meta({ model: await modelName(base), sources: shown(sources), summary, note, activity: null });
 
   const isClosed = () => closed;
   const first = await streamAnswer(res, base, build(sources, summary), {
-    gate: searchedNow && !researching, after: searched ? credit(sources) : '', isClosed,
+    gate: searchedNow && !researching, after: '', isClosed,
   });
   if (first === 'dead-end' && !closed) {
     // Gave up: search once more another way (plain words, no news mode, thorough), then answer.
@@ -1065,7 +1145,7 @@ async function chat(req, res) {
     } catch { /* answer from what we have */ }
     const smart = SMART;
     meta({ model: await modelName(smart), sources: shown(sources), summary, note: null, activity: null });
-    await streamAnswer(res, smart, build(sources, summary), { gate: false, after: credit(sources), isClosed });
+    await streamAnswer(res, smart, build(sources, summary), { gate: false, after: '', isClosed });
   }
   res.end();
 }
@@ -1111,5 +1191,5 @@ if (require.main === module) startServer();
 
 module.exports = {
   classify, planFor, PLAYBOOK, shapedQuery, needsSearch, searchQuestion, site, sourceName, DEAD_END, turnKindByRules,
-  trustOf, ranked, deduped, creditLine, wantsOpinions,
+  trustOf, ranked, deduped, wantsOpinions, ANSWER_STYLE, ANSWER_LENGTH, looksCovered, parseVerdict, ASSESS_RULES,
 };

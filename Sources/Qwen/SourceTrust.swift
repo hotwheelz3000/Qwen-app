@@ -142,11 +142,11 @@ enum SourceTrust {
         "go", "up", "out", "today", "now", "latest", "new", "news", "december", "november", "2026",
     ]
 
-    private static func words(_ text: String) -> [String] {
+    static func words(_ text: String) -> [String] {
         text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
     }
 
-    private static func stem(_ word: String) -> String {
+    static func stem(_ word: String) -> String {
         word.replacingOccurrences(of: #"(ies|es|s)$"#, with: "", options: .regularExpression)
     }
 
@@ -209,60 +209,5 @@ enum SourceTrust {
             guard key.count >= 12 else { return true }
             return seen.insert(key).inserted
         }
-    }
-
-    // MARK: Credit
-
-    // parity:SOURCE_NAMES
-    private static let names: [String: String] = [
-        "espn.com": "ESPN", "latimes.com": "LA Times", "nytimes.com": "New York Times", "apnews.com": "AP",
-        "reuters.com": "Reuters", "bbc.com": "BBC", "bbc.co.uk": "BBC", "npr.org": "NPR", "cnn.com": "CNN",
-        "nbcnews.com": "NBC News", "cbsnews.com": "CBS News", "abcnews.go.com": "ABC News", "abcnews.com": "ABC News",
-        "wikipedia.org": "Wikipedia", "deadline.com": "Deadline", "variety.com": "Variety", "ktla.com": "KTLA",
-        "abc7.com": "ABC7", "nbclosangeles.com": "NBC LA", "laist.com": "LAist", "eater.com": "Eater",
-        "theverge.com": "The Verge", "techcrunch.com": "TechCrunch", "washingtonpost.com": "Washington Post",
-        "theguardian.com": "The Guardian", "bloomberg.com": "Bloomberg", "cnbc.com": "CNBC", "reddit.com": "Reddit",
-        "youtube.com": "YouTube", "allrecipes.com": "Allrecipes", "foodnetwork.com": "Food Network",
-        "rtings.com": "RTINGS", "consumerreports.org": "Consumer Reports", "nba.com": "NBA.com", "nfl.com": "NFL.com",
-        "billboard.com": "Billboard", "rollingstone.com": "Rolling Stone", "pitchfork.com": "Pitchfork",
-        "hollywoodreporter.com": "Hollywood Reporter", "tastingtable.com": "Tasting Table", "qz.com": "Quartz",
-        "usda.gov": "USDA", "cdc.gov": "CDC", "nih.gov": "NIH", "noaa.gov": "NOAA", "weather.gov": "National Weather Service",
-        "nasa.gov": "NASA", "census.gov": "Census Bureau", "fda.gov": "FDA", "irs.gov": "IRS", "nps.gov": "National Park Service",
-        "ca.gov": "California state", "britannica.com": "Britannica", "mayoclinic.org": "Mayo Clinic", "who.int": "WHO",
-        "clevelandclinic.org": "Cleveland Clinic", "nationalgeographic.com": "National Geographic", "quora.com": "Quora",
-        "ucanr.edu": "UC Agriculture", "statista.com": "Statista", "seriouseats.com": "Serious Eats", "cnet.com": "CNET",
-        "theinfatuation.com": "The Infatuation", "usatoday.com": "USA Today", "imdb.com": "IMDb", "x.com": "X",
-    ]
-
-    /// "LA Times", "USDA", "Someblog": a source in plain words.
-    static func name(of url: String) -> String? {
-        guard let raw = URL(string: url)?.host() else { return nil }
-        let host = raw.lowercased().replacingOccurrences(of: #"^www\."#, with: "", options: .regularExpression)
-        if let known = names.keys.filter({ host == $0 || host.hasSuffix("." + $0) }).max(by: { $0.count < $1.count }) {
-            return names[known]
-        }
-        let parts = host.split(separator: ".")
-        let main = parts.count >= 2 ? String(parts[parts.count - 2]) : host
-        if host.range(of: #"\.(gov|edu|mil)$"#, options: .regularExpression) != nil, main.count <= 5 { return main.uppercased() }
-        return main.prefix(1).uppercased() + main.dropFirst()
-    }
-
-    private static func forumName(_ url: String) -> String {
-        let name = name(of: url) ?? "forums"
-        return name == "Reddit" || name == "Quora" ? "\(name) users" : "posts on \(name)"
-    }
-
-    /// "— per USDA": the most trusted source among the first five. Opinion answers that lean on
-    /// forums say so ("per RTINGS and Reddit users"); a fact backed only by forums says
-    /// "per Reddit users" so it reads as what people say, not as a fact.
-    static func credit(_ results: [SearchResult], plan: SearchPlan) -> String {
-        let top = Array(results.prefix(5))
-        guard let best = top.min(by: { kind(of: $0.url) < kind(of: $1.url) }) else { return "" }
-        if kind(of: best.url) == .forum { return "\n\n— per \(forumName(best.url))" }
-        guard let name = name(of: best.url) else { return "" }
-        if plan.forums == .mix, let forum = top.first(where: { kind(of: $0.url) == .forum }) {
-            return "\n\n— per \(name) and \(forumName(forum.url))"
-        }
-        return "\n\n— per \(name)"
     }
 }

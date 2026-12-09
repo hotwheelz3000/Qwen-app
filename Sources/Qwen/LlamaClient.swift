@@ -245,7 +245,7 @@ enum LlamaClient {
         let today = Date().formatted(date: .complete, time: .omitted)
         var system = [
             "Today's date is \(today).",
-            "Talk like a friendly, sharp person texting a friend: natural, warm, plain words. Lead with the answer and keep it short; add detail only when asked. No preamble, no closing notes or caveats unless they matter.",
+            WebSearch.answerStyle,
             "Use a list only for several items (games, steps, ingredients); otherwise write normal sentences.",
             "Remember the conversation: when the user reacts to or asks about something you said, reply to that, like a person would.",
             "This app searches the web for you when a question needs it. Never say you can't browse or access the internet. If you don't know something, say so in one sentence.",

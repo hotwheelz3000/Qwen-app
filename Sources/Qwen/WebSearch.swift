@@ -34,7 +34,7 @@ enum SearchProvider: String, CaseIterable, Identifiable {
 struct SearchOutcome: Sendable {
     var results: [SearchResult]
     var summary: String?
-    /// The plan the search followed (decides the credit line under the answer).
+    /// The plan the search followed.
     var plan: SearchPlan.Kind = .fact
 }
 
@@ -172,7 +172,126 @@ enum WebSearch {
         }
         outcome.results = diversified(SourceTrust.deduped(outcome.results))
         outcome.plan = plan.kind
+        return await refine(outcome, question: question, query: query, plan: plan, away: away)
+    }
+
+    // How every answer is written (the brain has the same lines; check-parity.js keeps them identical).
+    // parity:ANSWER_STYLE
+    static let answerStyle = "Answer like a knowledgeable friend, in plain words. Put the answer itself in the first sentence. Then give the reason with two or three real specifics (numbers, places, names). If it helps, add one short line on the runner-up or other context. If something about the user (like where they live) makes it useful, end with a short practical tip for them; otherwise skip it. Short paragraphs, no hype words (hands down, undisputed, game changer), no preamble, and no closing questions or caveats unless they matter. A simple fact can be one sentence."
+    // parity:ANSWER_LENGTH
+    static let answerLength = "Answer the question below from these results in that style: a simple fact in a sentence or two, anything else in at most three short paragraphs."
+
+    // MARK: Check before answering (the same as the Mac brain's refine)
+
+    // parity:ASSESS_RULES
+    static let assessRules = "You check web search results before a question is answered. Decide if the results contain the specific facts the question needs: every part of it, with the actual name, number or date. Reply with exactly one line. ENOUGH if they do. READ n if result n probably has the answer on its page but the preview cuts it off. SEARCH followed by a new 2 to 8 word web search for what is missing. If the results point to different answers, search for the detail that decides between them. Use different words from the searches already tried."
+
+    /// Cheap check (no model): the top results mention what the question is about, a trusted source
+    /// is among them, and there's a summary or the question is short. Then the first search is enough.
+    static func looksCovered(_ question: String, _ results: [SearchResult], summary: String?) -> Bool {
+        let top = results.prefix(3)
+        guard !top.isEmpty else { return false }
+        let keys = SourceTrust.keyWords(question)
+        let text = " " + SourceTrust.words(top.map { "\($0.title) \($0.snippet)" }.joined(separator: " ") + " " + (summary ?? ""))
+            .map(SourceTrust.stem).joined(separator: " ")
+        let coverage = keys.isEmpty ? 1 : Double(keys.filter { text.contains(" " + $0) }.count) / Double(keys.count)
+        let short = question.split(whereSeparator: \.isWhitespace).count <= 8
+        return coverage >= 0.75 && top.contains { SourceTrust.kind(of: $0.url).trusted } && (summary != nil || short)
+    }
+
+    enum Verdict: Equatable { case enough, read(Int), search(String) }
+
+    static func parseVerdict(_ reply: String?, count: Int) -> Verdict {
+        let cleaned = (reply ?? "").replacingOccurrences(of: #"<think>[\s\S]*?</think>"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let line = (cleaned.components(separatedBy: .newlines).first ?? "").trimmingCharacters(in: .whitespaces)
+        if let match = line.range(of: #"(?i)^READ\s*\[?\d"#, options: .regularExpression),
+           let digit = line[match].last?.wholeNumberValue, digit >= 1, digit <= count {
+            return .read(digit - 1)
+        }
+        if let match = line.range(of: #"(?i)^SEARCH[:\s]+"#, options: .regularExpression) {
+            let words = String(line[match.upperBound...]).replacingOccurrences(of: #"["'`]"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespaces)
+            if words.count >= 3 { return .search(String(words.prefix(100))) }
+        }
+        return .enough
+    }
+
+    /// After the first search, the fast model reads the previews and decides: enough, read one page
+    /// in full, or search again for what's missing. At most two extra rounds, only for fact-like
+    /// questions, and only when the cheap check says the results may fall short.
+    static func refine(_ first: SearchOutcome, question: String, query: String, plan: SearchPlan, away: Bool) async -> SearchOutcome {
+        guard plan.verify, !first.results.isEmpty, !looksCovered(question, first.results, summary: first.summary) else { return first }
+        var outcome = first
+        var tried = [query]
+        let started = Date()
+        for _ in 0..<2 where Date().timeIntervalSince(started) < 20 {
+            var lines = [
+                "Today is \(Date().formatted(date: .long, time: .omitted)).",
+                "Question: \(question.replacingOccurrences(of: #"\n+Follow-up:\s*"#, with: " ", options: .regularExpression))",
+                "Searches tried: \(tried.joined(separator: "; "))",
+            ]
+            if let summary = outcome.summary { lines.append("Summary: \(summary.prefix(200))") }
+            lines.append("Results:")
+            for (index, result) in outcome.results.prefix(5).enumerated() {
+                let date = result.date.map { ", \($0)" } ?? ""
+                lines.append("[\(index + 1)] \(result.title) (\(result.host), \(SourceTrust.kind(of: result.url))\(date)): \(result.snippet.prefix(180))")
+            }
+            let reply = await LlamaClient.complete(system: assessRules, user: lines.joined(separator: "\n"), maxTokens: 24, away: away)
+            switch parseVerdict(reply, count: min(outcome.results.count, 5)) {
+            case .enough:
+                return outcome
+            case let .read(index):
+                var pick = outcome.results[index]
+                guard (pick.content?.count ?? 0) <= 400, let text = await readPage(pick.url) else { return outcome }
+                pick.content = text
+                outcome.results.remove(at: index)
+                outcome.results.insert(pick, at: 0)
+                return outcome
+            case let .search(words):
+                guard !tried.contains(where: { $0.caseInsensitiveCompare(words) == .orderedSame }) else { return outcome }
+                tried.append(words)
+                guard let more = try? await searchWithFallback(plan.byDate || plan.kind == .fact ? freshQuery(words) : words,
+                                                               news: plan.byDate, site: nil, page: false) else { return outcome }
+                var seen = Set(outcome.results.map(\.url))
+                let fresh = more.results.filter { seen.insert($0.url).inserted }
+                guard !fresh.isEmpty else { return outcome }
+                outcome.results = diversified(SourceTrust.deduped(
+                    SourceTrust.ranked(fresh + outcome.results, plan: plan, question: question + " " + words)))
+                outcome.summary = outcome.summary ?? more.summary
+            }
+        }
         return outcome
+    }
+
+    /// One page in full (Tavily extract, else Firecrawl scrape).
+    private static func readPage(_ link: String) async -> String? {
+        struct TavilyBody: Encodable { let urls: [String]; var format = "markdown" }
+        struct TavilyResponse: Decodable { struct Item: Decodable { let raw_content: String? }; let results: [Item]? }
+        struct FirecrawlBody: Encodable { let url: String; var formats = ["markdown"] }
+        struct FirecrawlResponse: Decodable { struct Page: Decodable { let markdown: String? }; let data: Page? }
+        func request(_ address: String, key: String, body: some Encodable) throws -> URLRequest {
+            guard let url = URL(string: address) else { throw WebSearchError.http(0) }
+            var request = URLRequest(url: url, timeoutInterval: 20)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            request.httpBody = try JSONEncoder().encode(body)
+            return request
+        }
+        let tavilyKey = key(for: .tavily)
+        if !tavilyKey.isEmpty,
+           let data = try? await send(request("https://api.tavily.com/extract", key: tavilyKey, body: TavilyBody(urls: [link]))),
+           let text = (try? JSONDecoder().decode(TavilyResponse.self, from: data))?.results?.first?.raw_content, !text.isEmpty {
+            return text
+        }
+        let firecrawlKey = key(for: .firecrawl)
+        if !firecrawlKey.isEmpty,
+           let data = try? await send(request("https://api.firecrawl.dev/v2/scrape", key: firecrawlKey, body: FirecrawlBody(url: link))),
+           let text = (try? JSONDecoder().decode(FirecrawlResponse.self, from: data))?.data?.markdown, !text.isEmpty {
+            return text
+        }
+        return nil
     }
 
     /// The chosen provider first; if it fails (out of searches, bad key), each other provider
@@ -500,7 +619,7 @@ enum WebSearch {
         lines.append("If reliable sources genuinely disagree on something that matters to the answer, say so in one short sentence, naming the sources (e.g. \"ESPN says X; newer reports say Y\").")
         lines.append(detailed
             ? "Answer the question below from these results in full detail: the important specifics, organized clearly."
-            : "Answer the question below from these results, in one to three sentences.")
+            : answerLength)
         lines.append("If it asks for scores or results: list every game you find, one per line (winner first with the score), not just one.")
         lines.append("If it asks for a recipe, steps or instructions: pick the single best result that has the full page text and give its complete recipe or steps (ingredients with amounts, then numbered steps). Don't summarize or compare several options.")
         lines += RemoteConfig.current.answerRules ?? []
