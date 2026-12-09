@@ -17,7 +17,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-const VERSION = '14';
+const VERSION = '15';
 const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
 const SMART = 'http://127.0.0.1:8080';
 const FAST = 'http://127.0.0.1:8082';
@@ -72,7 +72,18 @@ const NAMED_SITES = [['youtube', 'youtube.com'], ['wikipedia', 'wikipedia.org'],
 const OPINION_WORDS = ['review', 'reviews', 'worth it', 'recommend', 'recommendation', 'best ', 'opinion',
   'opinions', 'thoughts on', 'people say', 'people think', 'is it good', 'any good', 'which is better', ' vs ',
   'versus', 'should i buy', 'should i get', 'experience with', 'overrated', 'underrated', 'tips for'];
-const wantsOpinions = (text) => OPINION_WORDS.some((w) => ` ${text.toLowerCase()} `.includes(w));
+// "Best" about a measurable thing (a state, a season, a temperature, who makes the most…) is a fact,
+// not an opinion: "best state to grow strawberries" has an answer in USDA numbers, not Reddit threads.
+const FACT_BEST = /\bbest (state|states|country|countries|region|regions|city for|cities for|time|times|month|months|season|seasons|day|days|year|age|soil|climate|temperature|temp|conditions|zone|altitude|latitude|way to (store|keep|grow|plant|preserve|freeze|thaw|reheat|clean|remove)|place to (grow|plant|see|watch|view))\b/i;
+const FACT_WORDS = /\b(which (state|country|city)|most (produced|grown|populous)|largest producer|top producer|produces the most|grows the most|leading producer|ranked|ranking|statistics|stats on|how many|how much|percent|percentage|record|highest|lowest|tallest|biggest|smallest)\b/i;
+const wantsOpinions = (text) => {
+  const padded = ` ${text.toLowerCase()} `;
+  const hits = OPINION_WORDS.filter((w) => padded.includes(w));
+  if (!hits.length) return false;
+  // Only "best" matched and it's about a measurable thing: a fact question.
+  if (hits.every((w) => w === 'best ') && (FACT_BEST.test(text) || FACT_WORDS.test(text))) return false;
+  return true;
+};
 
 function site(text) {
   const lower = text.toLowerCase().replace(/\s+\.\s*/g, '.');
@@ -284,10 +295,11 @@ async function post(url, headers, body, timeout) {
 }
 
 const providers = {
-  async tavily(query, { news, site: domain, page, recent, deep }, key) {
+  async tavily(query, { news, site: domain, sites, page, recent, deep }, key) {
     const body = { query, topic: news ? 'news' : 'general', max_results: 8, search_depth: deep ? 'advanced' : 'basic',
       include_answer: 'basic', include_published_date: true };
     if (domain) body.include_domains = [domain];
+    else if (sites) body.include_domains = sites;
     if (recent) body.time_range = recent;
     if (page) { body.max_results = 4; body.include_raw_content = 'markdown'; }
     const data = await post('https://api.tavily.com/search', { Authorization: `Bearer ${key}` }, body, 20000);
@@ -299,9 +311,10 @@ const providers = {
       summary: (data.answer || '').trim() || null,
     };
   },
-  async firecrawl(query, { news, site: domain, page, recent }, key) {
+  async firecrawl(query, { news, site: domain, sites, page, recent }, key) {
     const body = { query, sources: news ? ['news', 'web'] : ['web'], limit: 6, country: 'US' };
     if (domain) body.includeDomains = [domain];
+    else if (sites) body.includeDomains = sites;
     if (recent) body.tbs = recent === 'week' ? 'qdr:w' : 'qdr:m';
     if (page) { body.limit = 2; body.scrapeOptions = { formats: [{ type: 'markdown' }] }; }
     const data = await post('https://api.firecrawl.dev/v2/search', { Authorization: `Bearer ${key}` }, body, 25000);
@@ -314,9 +327,10 @@ const providers = {
       summary: null,
     };
   },
-  async you(query, { site: domain, page, recent }, key) {
+  async you(query, { site: domain, sites, page, recent }, key) {
     const body = { query, count: 6, extraction: { extraction_mode: page ? 'full_page' : 'highlights' } };
     if (domain) body.include_domains = [domain];
+    else if (sites) body.include_domains = sites;
     if (recent) body.freshness = recent;
     const data = await post('https://ydc-index.io/v1/search', { 'X-API-Key': key }, body, page ? 30000 : 20000);
     const items = [...(data.results?.news || []), ...(data.results?.web || [])].slice(0, 8);
@@ -343,35 +357,155 @@ async function searchWithFallback(query, options, keys, first) {
   throw lastError;
 }
 
-const RELIABLE = ['apnews.com', 'reuters.com', 'bbc.com', 'bbc.co.uk', 'npr.org', 'nytimes.com', 'wsj.com',
+// ---------- Source trust ----------
+//
+// Every result gets a kind, and every question type says which kinds it trusts (PLAYBOOK `trust`).
+//   official    governments, schools, agencies, leagues and teams, the company itself
+//   reference   encyclopedias and medical / science references
+//   news        established newsrooms
+//   specialist  sites that test, review or publish in one field (RTINGS, Eater, Allrecipes, ESPN…)
+//   web         everything else
+//   forum       Reddit, Quora, social posts: people's opinions, never proof of a fact
+const OFFICIAL = ['who.int', 'un.org', 'europa.eu', 'nba.com', 'nfl.com', 'mlb.com', 'nhl.com', 'wnba.com',
+  'mlssoccer.com', 'premierleague.com', 'formula1.com', 'ufc.com', 'apple.com', 'support.apple.com', 'google.com',
+  'microsoft.com', 'samsung.com', 'amazon.com', 'irs.gov', 'fda.gov', 'nasa.gov', 'noaa.gov', 'weather.gov',
+  'census.gov', 'usda.gov', 'cdc.gov', 'nih.gov', 'gc.ca', 'gov.uk', 'canada.ca', 'nps.gov', 'faa.gov', 'dmv.ca.gov',
+  'lacity.gov', 'lacounty.gov', 'metro.net', 'ucanr.edu', 'fao.org', 'worldbank.org', 'imf.org', 'oecd.org',
+  'olympics.com', 'fifa.com', 'uefa.com', 'grammy.com', 'oscars.org', 'emmys.com'];
+const REFERENCE = ['wikipedia.org', 'britannica.com', 'mayoclinic.org', 'clevelandclinic.org', 'webmd.com',
+  'medlineplus.gov', 'healthline.com', 'hopkinsmedicine.org', 'nature.com', 'science.org', 'sciencedirect.com',
+  'nationalgeographic.com', 'smithsonianmag.com', 'investopedia.com', 'merriam-webster.com', 'dictionary.com',
+  'history.com', 'khanacademy.org', 'worldatlas.com', 'statista.com', 'ourworldindata.org', 'pewresearch.org',
+  'almanac.com', 'extension.org', 'imdb.com', 'baseball-reference.com', 'basketball-reference.com',
+  'pro-football-reference.com', 'hockey-reference.com', 'fbref.com', 'timeanddate.com'];
+const NEWS = ['apnews.com', 'reuters.com', 'bbc.com', 'bbc.co.uk', 'npr.org', 'nytimes.com', 'wsj.com',
   'washingtonpost.com', 'theguardian.com', 'bloomberg.com', 'cnbc.com', 'cnn.com', 'nbcnews.com', 'cbsnews.com',
-  'abcnews.go.com', 'wikipedia.org', 'britannica.com', 'nba.com', 'nfl.com', 'mlb.com', 'nhl.com', 'espn.com',
-  'cbssports.com', 'si.com', 'theathletic.com', 'apple.com', 'who.int', 'nature.com', 'billboard.com',
-  'variety.com', 'hollywoodreporter.com', 'theverge.com', 'techcrunch.com', 'deadline.com', 'latimes.com',
-  'laist.com', 'ktla.com', 'nbclosangeles.com', 'abc7.com', 'eater.com', 'sfgate.com', 'rollingstone.com',
-  'pitchfork.com', 'consumerreports.org', 'rtings.com', 'mayoclinic.org', 'clevelandclinic.org', 'webmd.com',
-  'arstechnica.com', 'engadget.com', '9to5mac.com', 'macrumors.com', 'theathletic.com', 'bleacherreport.com',
-  'axios.com', 'politico.com', 'pbs.org', 'forbes.com', 'businessinsider.com', 'investopedia.com'];
-const LOW = ['x.com', 'twitter.com', 'facebook.com', 'instagram.com', 'tiktok.com', 'reddit.com', 'quora.com',
-  'pinterest.com', 'youtube.com', 'threads.net', 'medium.com', 'vocal.media'];
+  'abcnews.go.com', 'abcnews.com', 'latimes.com', 'laist.com', 'ktla.com', 'nbclosangeles.com', 'abc7.com',
+  'sfgate.com', 'sfchronicle.com', 'usatoday.com', 'axios.com', 'politico.com', 'pbs.org', 'time.com',
+  'theatlantic.com', 'newsweek.com', 'foxnews.com', 'foxla.com', 'dailynews.com', 'ocregister.com', 'sandiegouniontribune.com',
+  'forbes.com', 'businessinsider.com', 'ft.com', 'economist.com', 'aljazeera.com', 'theathletic.com', 'nytimes.com'];
+const SPECIALIST = ['espn.com', 'cbssports.com', 'si.com', 'bleacherreport.com', 'yahoo.com/sports',
+  'theverge.com', 'techcrunch.com', 'arstechnica.com', 'engadget.com', '9to5mac.com', 'macrumors.com', 'cnet.com',
+  'tomsguide.com', 'wired.com', 'pcmag.com', 'rtings.com', 'consumerreports.org', 'wirecutter.com', 'nytimes.com/wirecutter',
+  'eater.com', 'theinfatuation.com', 'michelin.com', 'guide.michelin.com', 'allrecipes.com', 'seriouseats.com',
+  'foodnetwork.com', 'bonappetit.com', 'epicurious.com', 'simplyrecipes.com', 'budgetbytes.com', 'tasteofhome.com',
+  'kingarthurbaking.com', 'cooking.nytimes.com', 'bbcgoodfood.com', 'tastingtable.com', 'variety.com',
+  'hollywoodreporter.com', 'deadline.com', 'billboard.com', 'rollingstone.com', 'pitchfork.com', 'stereogum.com',
+  'rottentomatoes.com', 'metacritic.com', 'ign.com', 'gamespot.com', 'polygon.com', 'kotaku.com', 'stackoverflow.com',
+  'github.com', 'developer.apple.com', 'mozilla.org', 'gardeningknowhow.com', 'thespruce.com', 'bhg.com',
+  'thepointsguy.com', 'nerdwallet.com', 'bankrate.com', 'edmunds.com', 'kbb.com', 'caranddriver.com', 'motortrend.com',
+  'lonelyplanet.com', 'tripadvisor.com', 'cntraveler.com', 'yelp.com', 'goodreads.com', 'letterboxd.com', 'genius.com'];
+const FORUM = ['reddit.com', 'quora.com', 'x.com', 'twitter.com', 'facebook.com', 'instagram.com', 'tiktok.com',
+  'threads.net', 'pinterest.com', 'youtube.com', 'medium.com', 'vocal.media', 'substack.com', 'tumblr.com',
+  'answers.yahoo.com', 'stackexchange.com', 'discord.com', 'linkedin.com', 'nextdoor.com', 'fandom.com'];
+const KINDS = ['official', 'reference', 'news', 'specialist', 'web', 'forum'];
 
-function tier(url) {
-  let host = '';
-  try { host = new URL(url).host.replace(/^www\./, '').toLowerCase(); } catch { return 1; }
-  const matches = (list) => list.some((d) => host === d || host.endsWith(`.${d}`));
-  if (host.endsWith('.gov') || host.endsWith('.edu') || matches(RELIABLE)) return 0;
-  return matches(LOW) ? 2 : 1;
+function hostOf(url) {
+  try { const u = new URL(url); return { host: u.host.replace(/^www\./, '').toLowerCase(), path: u.pathname.toLowerCase() }; } catch { return null; }
+}
+const onList = (where, list) => list.some((d) => {
+  const [domain, ...rest] = d.split('/');
+  const path = rest.length ? `/${rest.join('/')}` : '';
+  return (where.host === domain || where.host.endsWith(`.${domain}`)) && (!path || where.path.startsWith(path));
+});
+
+// What kind of source a link is (see above).
+function trustOf(url) {
+  const where = hostOf(url);
+  if (!where) return 'web';
+  if (onList(where, FORUM)) return 'forum';
+  if (/\.(gov|mil)$/.test(where.host) || /\.gov\.[a-z]{2}$/.test(where.host) || onList(where, OFFICIAL)) return 'official';
+  if (onList(where, REFERENCE)) return 'reference';
+  if (onList(where, SPECIALIST)) return 'specialist';
+  if (onList(where, NEWS)) return 'news';
+  if (/\.edu$/.test(where.host) || /\.ac\.[a-z]{2}$/.test(where.host)) return 'official';
+  return 'web';
+}
+const isTrusted = (url) => ['official', 'reference', 'news'].includes(trustOf(url));
+
+// Sites the trusted-only search is limited to (a weak first search gets one more try here).
+const TRUSTED_SITES = ['wikipedia.org', 'britannica.com', 'usda.gov', 'cdc.gov', 'nih.gov', 'noaa.gov', 'census.gov',
+  'nasa.gov', 'ca.gov', 'apnews.com', 'reuters.com', 'npr.org', 'bbc.com', 'nytimes.com', 'latimes.com',
+  'mayoclinic.org', 'nationalgeographic.com', 'ucanr.edu', 'extension.org', 'statista.com', 'pbs.org'];
+
+// The words that matter in a question, for checking a result is about the same thing.
+const STOP = new Set(['the', 'a', 'an', 'is', 'are', 'was', 'were', 'what', 'whats', "what's", 'who', 'when', 'where',
+  'why', 'how', 'do', 'does', 'did', 'to', 'of', 'in', 'on', 'for', 'and', 'or', 'it', 'its', 'my', 'me', 'i', 'you',
+  'best', 'good', 'can', 'should', 'with', 'about', 'tell', 'as', 'at', 'by', 'from', 'this', 'that', 'there', 'be',
+  'any', 'some', 'get', 'go', 'up', 'out', 'today', 'now', 'latest', 'new', 'news', 'december', 'november', '2026']);
+function keyWords(text) {
+  return [...wordsOf(String(text || ''))].filter((w) => w.length > 2 && !STOP.has(w)).map((w) => w.replace(/(ies|es|s)$/, ''));
+}
+function relevance(result, words) {
+  if (!words.length) return 1;
+  const text = ` ${[...wordsOf(`${result.title} ${result.snippet || ''}`)].map((w) => w.replace(/(ies|es|s)$/, '')).join(' ')} `;
+  return words.filter((w) => text.includes(` ${w}`)).length / words.length;
 }
 
-function ranked(results) {
-  return results.map((r, i) => ({ r, i, t: tier(r.url), d: Date.parse(r.date || '') || null }))
-    .sort((a, b) => {
-      if ((a.t === 2) !== (b.t === 2)) return a.t === 2 ? 1 : -1;
+// Puts results in the order the question type trusts. For news-like types the date leads within
+// trusted sources; for facts the kind of source leads. Off-topic results and forums go last
+// (forums are dropped for fact-like types when there's enough else to go on).
+function ranked(results, plan = PLAYBOOK.fact, question = '') {
+  const order = plan.trust || PLAYBOOK.fact.trust;
+  const words = keyWords(question);
+  const scored = results.map((r, i) => {
+    const kind = trustOf(r.url);
+    const at = order.indexOf(kind);
+    return { r, i, kind, rank: at < 0 ? order.length : at, d: Date.parse(r.date || '') || null, off: relevance(r, words) === 0 };
+  });
+  let list = scored;
+  if (plan.forums === 'never') {
+    const rest = scored.filter((x) => x.kind !== 'forum' && !x.off);
+    if (rest.length >= 3) list = scored.filter((x) => x.kind !== 'forum');
+  }
+  const byDate = plan.fresh && (plan.news || plan.freshness);
+  return list.sort((a, b) => {
+    if (a.off !== b.off) return a.off ? 1 : -1;
+    const aForum = a.kind === 'forum' && plan.forums !== 'mix';
+    const bForum = b.kind === 'forum' && plan.forums !== 'mix';
+    if (aForum !== bForum) return aForum ? 1 : -1;
+    if (byDate) {
+      const ga = a.rank <= 2 ? 0 : 1;
+      const gb = b.rank <= 2 ? 0 : 1;
+      if (ga !== gb) return ga - gb;
       if (a.d && b.d && a.d !== b.d) return b.d - a.d;
-      if (a.d && !b.d) return -1;
-      if (!a.d && b.d) return 1;
-      return a.t !== b.t ? a.t - b.t : a.i - b.i;
-    }).map((x) => x.r);
+    }
+    if (a.rank !== b.rank) return a.rank - b.rank;
+    if (a.d && b.d && a.d !== b.d) return b.d - a.d;
+    return a.i - b.i;
+  }).map((x) => x.r);
+}
+
+// The same story syndicated on several sites ("AP: …" on five papers) counts once.
+function deduped(results) {
+  const seen = new Set();
+  return results.filter((r) => {
+    const key = String(r.title || '').toLowerCase().replace(/\s*[|\-–—:]\s*[^|\-–—:]{2,40}$/, '').replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 70);
+    if (key.length < 12) return true;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+// "— per USDA": the most trusted source the answer was given (the first five), in plain words.
+// Opinion answers that lean on forums say so ("per RTINGS and Reddit users"); a fact backed only
+// by forums says "per Reddit users" so it reads as what people say, not as a fact.
+function creditLine(list, plan) {
+  if (!list || !list.length || plan.type === 'chat') return '';
+  const top = list.slice(0, 5);
+  const best = [...top].sort((a, b) => KINDS.indexOf(trustOf(a.url)) - KINDS.indexOf(trustOf(b.url)))[0];
+  const kind = trustOf(best.url);
+  const label = (r) => (trustOf(r.url) === 'forum' ? forumName(r.url) : sourceName(r.url));
+  if (kind === 'forum') return `\n\n— per ${label(best)}`;
+  const forum = plan.forums === 'mix' ? top.find((r) => trustOf(r.url) === 'forum') : null;
+  const name = sourceName(best.url);
+  if (!name) return '';
+  return forum ? `\n\n— per ${name} and ${label(forum)}` : `\n\n— per ${name}`;
+}
+function forumName(url) {
+  const name = sourceName(url) || 'forums';
+  return /^(Reddit|Quora)$/.test(name) ? `${name} users` : `posts on ${name}`;
 }
 
 // "Why / how / what happened" questions are answered from whole articles, not previews.
@@ -438,16 +572,28 @@ function diversified(results) {
 //   deep       Tavily's thorough mode (2 credits) for better article text
 //   reddit     also read two Reddit threads
 //   local      add the user's city
+//   trust      the kinds of source this type believes, most trusted first (see Source trust)
+//   forums     never: forum posts aren't used when there's enough else · last: used, but last
+//              · mix: opinions are the point, so forums sit alongside reviews
+//   verify     if no trusted source came back, search once more on trusted sites only
 //   tier       fast (4B) or smart (9B) model for the answer
 const PLAYBOOK = {
-  site:    { fresh: false, news: false, pages: 2, freshness: false, deep: false, reddit: false, local: false, tier: 'fast' },
-  scores:  { fresh: true,  news: true,  pages: 1, freshness: false, deep: false, reddit: false, local: false, tier: 'fast' },
-  recipe:  { fresh: false, news: false, pages: 1, freshness: false, deep: false, reddit: false, local: false, tier: 'fast' },
-  event:   { fresh: true,  news: true,  pages: 2, freshness: true,  deep: true,  reddit: false, local: false, tier: 'smart' },
-  local:   { fresh: false, news: false, pages: 0, freshness: false, deep: false, reddit: false, local: true,  tier: 'fast' },
-  product: { fresh: true,  news: false, pages: 0, freshness: false, deep: false, reddit: true,  local: false, tier: 'fast' },
-  explain: { fresh: false, news: false, pages: 0, freshness: false, deep: false, reddit: false, local: false, tier: 'smart' },
-  fact:    { fresh: true,  news: false, pages: 0, freshness: false, deep: false, reddit: false, local: false, tier: 'fast' },
+  site:    { fresh: false, news: false, pages: 2, freshness: false, deep: false, reddit: false, local: false, tier: 'fast',
+    trust: ['official', 'reference', 'news', 'specialist', 'web', 'forum'], forums: 'mix', verify: false },
+  scores:  { fresh: true,  news: true,  pages: 1, freshness: false, deep: false, reddit: false, local: false, tier: 'fast',
+    trust: ['specialist', 'official', 'news', 'reference', 'web'], forums: 'never', verify: false },
+  recipe:  { fresh: false, news: false, pages: 1, freshness: false, deep: false, reddit: false, local: false, tier: 'fast',
+    trust: ['specialist', 'web', 'reference', 'news', 'official'], forums: 'last', verify: false },
+  event:   { fresh: true,  news: true,  pages: 2, freshness: true,  deep: true,  reddit: false, local: false, tier: 'smart',
+    trust: ['news', 'official', 'reference', 'specialist', 'web'], forums: 'last', verify: true },
+  local:   { fresh: false, news: false, pages: 0, freshness: false, deep: false, reddit: false, local: true,  tier: 'fast',
+    trust: ['official', 'specialist', 'news', 'web', 'reference'], forums: 'last', verify: false },
+  product: { fresh: true,  news: false, pages: 0, freshness: false, deep: false, reddit: true,  local: false, tier: 'fast',
+    trust: ['specialist', 'forum', 'reference', 'news', 'official', 'web'], forums: 'mix', verify: false },
+  explain: { fresh: false, news: false, pages: 0, freshness: false, deep: false, reddit: false, local: false, tier: 'smart',
+    trust: ['reference', 'official', 'specialist', 'news', 'web'], forums: 'last', verify: true },
+  fact:    { fresh: true,  news: false, pages: 0, freshness: false, deep: false, reddit: false, local: false, tier: 'fast',
+    trust: ['official', 'reference', 'news', 'specialist', 'web'], forums: 'never', verify: true },
 };
 
 const SCORE_WORDS = /\b(score|scores|standings|box score|final score|who won the game|game last night|games tonight)\b/i;
@@ -520,7 +666,7 @@ async function search(question, keys, provider, city, plan = planFor(question), 
     try {
       const forum = await searchWithFallback(query, { news: false, site: 'reddit.com', page: false }, keys, provider);
       const seen = new Set(outcome.results.map((r) => r.url));
-      outcome.results = [...forum.results.filter((r) => !seen.has(r.url)).slice(0, 2), ...outcome.results];
+      outcome.results = [...outcome.results, ...forum.results.filter((r) => !seen.has(r.url)).slice(0, 2)];
     } catch { /* the normal results are enough */ }
   }
   // Thin results: once more with the plain question, then without news mode.
@@ -534,8 +680,19 @@ async function search(question, keys, provider, city, plan = planFor(question), 
   if (plan.freshness && !domain && !asksAboutPast && stale) {
     try { add(await searchWithFallback(query, { ...base, news: true, recent: 'month' }, keys, provider), true); } catch { /* keep */ }
   }
-  if (!page && !domain && !plan.reddit && !parts) outcome.results = ranked(outcome.results);
-  outcome.results = diversified(outcome.results);
+  if (!domain) outcome.results = parts ? ranked(outcome.results, { ...plan, trust: KINDS, forums: 'last' })
+    : ranked(outcome.results, plan, question);
+  // Nothing trusted near the top for a fact-like question: once more, on trusted sites only.
+  if (plan.verify && !domain && !outcome.results.slice(0, 4).some((r) => isTrusted(r.url))) {
+    try {
+      const sure = await searchWithFallback(query,
+        { ...base, news: false, sites: TRUSTED_SITES }, keys, provider);
+      add(sure, true);
+      outcome.results = ranked(outcome.results, plan, question);
+      outcome.verified = true;
+    } catch { /* keep */ }
+  }
+  outcome.results = diversified(deduped(outcome.results));
   outcome.plan = plan.type;
   outcome.query = query;
   return outcome;
@@ -555,7 +712,7 @@ function cleanPage(text, limit = 3000) {
 function context(results, summary, detailed) {
   const lines = ['Web search results (they are newer than your training data: trust them over what you remember):', ''];
   if (summary) lines.push(`Search summary: ${summary}`, '');
-  lines.push('Results are listed newest first, with social posts and forums last.', '');
+  lines.push('Results are listed most trusted first. Each one is labeled with the kind of source it is.', '');
   const top = results.slice(0, 5);
   // The first two results with page text are read in full (articles for why/how questions,
   // the recipe or scoreboard page otherwise); the rest are short previews.
@@ -563,9 +720,12 @@ function context(results, summary, detailed) {
   top.forEach((r, i) => {
     let host = '';
     try { host = new URL(r.url).host.replace(/^www\./, ''); } catch { /* none */ }
-    lines.push(`[${i + 1}] ${r.title} (${host}${r.date ? `, published ${r.date}` : ''})`);
+    const kind = trustOf(r.url);
+    const label = kind === 'forum' ? 'forum post: personal opinion' : kind === 'web' ? 'website' : `${kind} source`;
+    lines.push(`[${i + 1}] ${r.title} (${host} · ${label}${r.date ? `, published ${r.date}` : ''})`);
     lines.push(pages.includes(i) ? cleanPage(r.content, pages.length > 1 ? 2500 : 3000) : String(r.snippet || '').slice(0, 400), '');
   });
+  lines.push('Facts (numbers, rankings, records, dates, who/what/where) come from official, reference and news sources. Forum posts are people\'s opinions: use them only for opinions and experiences, say so when you do ("people on Reddit say…"), and never state a forum claim as fact. If only forum posts mention a fact, say it\'s what people are saying, not confirmed.');
   lines.push('Go with what the newest reliable sources agree on. When results disagree, the newest one is usually correct: older ones may describe something still in progress that has since finished.');
   lines.push('If reliable sources genuinely disagree on something that matters to the answer, say so in one short sentence, naming the sources (e.g. "ESPN says X; newer reports say Y").');
   lines.push(detailed
@@ -628,7 +788,7 @@ async function research(question, keys, provider, city, progress) {
       if (item && !seen.has(item.url)) { seen.add(item.url); merged.push(item); }
     }
   }
-  const results = diversified(merged);
+  const results = diversified(deduped(ranked(merged, { ...PLAYBOOK.explain, forums: 'last' }, question)));
   const summary = found.map((f) => f?.summary).find(Boolean) || null;
   return { results, summary, queries };
 }
@@ -719,6 +879,12 @@ const SOURCE_NAMES = {
   'rtings.com': 'RTINGS', 'consumerreports.org': 'Consumer Reports', 'nba.com': 'NBA.com', 'nfl.com': 'NFL.com',
   'billboard.com': 'Billboard', 'rollingstone.com': 'Rolling Stone', 'pitchfork.com': 'Pitchfork',
   'hollywoodreporter.com': 'Hollywood Reporter', 'tastingtable.com': 'Tasting Table', 'qz.com': 'Quartz',
+  'usda.gov': 'USDA', 'cdc.gov': 'CDC', 'nih.gov': 'NIH', 'noaa.gov': 'NOAA', 'weather.gov': 'National Weather Service',
+  'nasa.gov': 'NASA', 'census.gov': 'Census Bureau', 'fda.gov': 'FDA', 'irs.gov': 'IRS', 'nps.gov': 'National Park Service',
+  'ca.gov': 'California state', 'britannica.com': 'Britannica', 'mayoclinic.org': 'Mayo Clinic', 'who.int': 'WHO',
+  'clevelandclinic.org': 'Cleveland Clinic', 'nationalgeographic.com': 'National Geographic', 'quora.com': 'Quora',
+  'ucanr.edu': 'UC Agriculture', 'statista.com': 'Statista', 'seriouseats.com': 'Serious Eats', 'cnet.com': 'CNET',
+  'theinfatuation.com': 'The Infatuation', 'usatoday.com': 'USA Today', 'imdb.com': 'IMDb', 'x.com': 'X',
 };
 function sourceName(url) {
   let host = '';
@@ -726,6 +892,8 @@ function sourceName(url) {
   const known = Object.keys(SOURCE_NAMES).find((d) => host === d || host.endsWith(`.${d}`));
   if (known) return SOURCE_NAMES[known];
   const main = host.split('.').slice(-2, -1)[0] || host;
+  // Agencies and schools go by their letters ("NASS", "UCLA"); other sites by their name.
+  if (/\.(gov|edu|mil)$/.test(host) && main.length <= 5) return main.toUpperCase();
   return main.charAt(0).toUpperCase() + main.slice(1);
 }
 
@@ -869,8 +1037,7 @@ async function chat(req, res) {
       const names = [...new Set(list.map((r) => sourceName(r.url)).filter(Boolean))].slice(0, 4);
       return names.length ? `\n\n— from ${names.slice(0, -1).join(', ')}${names.length > 1 ? ' and ' : ''}${names[names.length - 1]}` : '';
     }
-    const name = sourceName(list[0].url);
-    return name && plan.type !== 'chat' ? `\n\n— per ${name}` : '';
+    return creditLine(list, plan);
   };
   trace.model = chosen;
   remember(asked, trace);
@@ -940,4 +1107,5 @@ if (require.main === module) startServer();
 
 module.exports = {
   classify, planFor, PLAYBOOK, shapedQuery, needsSearch, searchQuestion, site, sourceName, DEAD_END, turnKindByRules,
+  trustOf, ranked, deduped, creditLine, wantsOpinions,
 };

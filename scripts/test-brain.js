@@ -44,6 +44,14 @@ const cases = [
 
   // Plain facts.
   ['capital of japan', 'fact'],
+
+  // "Best" about something measurable is a fact (sources: USDA, Wikipedia), not an opinion (Reddit).
+  ['The best state to grow strawberries', 'fact', { reddit: false, forums: 'never', verify: true }],
+  ['which state grows the most strawberries', 'fact'],
+  ['best time to visit Japan', 'fact'],
+  ['best month to plant tomatoes in California', 'fact'],
+  ['best tacos in LA', 'product', { reddit: true, forums: 'mix' }],
+  ['best budget headphones under 100', 'product'],
 ];
 
 // The query each plan searches with.
@@ -82,6 +90,43 @@ const turns = [
   [['hi'], 'new'],
 ];
 
+// Trust: which kind of source each link is.
+const kinds = [
+  ['https://www.nass.usda.gov/Statistics', 'official'], ['https://en.wikipedia.org/wiki/Strawberry', 'reference'],
+  ['https://www.reddit.com/r/gardening/comments/x', 'forum'], ['https://www.latimes.com/food/x', 'news'],
+  ['https://www.rtings.com/headphones', 'specialist'], ['https://ucanr.edu/sites/x', 'official'],
+  ['https://www.espn.com/nba/scoreboard', 'specialist'], ['https://someblog.net/post', 'web'],
+  ['https://www.quora.com/What-is', 'forum'], ['https://www.nba.com/warriors/schedule', 'official'],
+];
+
+// Ranking and credit on made-up results: [question, results, first url expected, credit expected, urls that must be gone]
+const R = (url, title, date) => ({ url, title, snippet: title, date: date || null });
+const strawberries = [
+  R('https://www.reddit.com/r/gardening/a', 'Best state to grow strawberries?'),
+  R('https://www.reddit.com/r/farming/b', 'strawberries in which state'),
+  R('https://someblog.net/strawberry-states', 'Top strawberry growing states'),
+  R('https://www.nass.usda.gov/strawberries', 'Strawberries: production by state'),
+  R('https://en.wikipedia.org/wiki/Strawberry', 'Strawberry'),
+];
+const headphones = [
+  R('https://www.reddit.com/r/headphones/a', 'best budget headphones'),
+  R('https://shop.example.com/deals', 'Headphones deals today'),
+  R('https://www.rtings.com/headphones/best/budget', 'The best budget headphones'),
+];
+const warriors = [
+  R('https://www.nhl.com/kings/news/x', 'Kings beat Ducks in shootout', '2026-12-07'),
+  R('https://www.espn.com/nba/game/x', 'Warriors 118, Lakers 112: Curry scores 40', '2026-12-07'),
+  R('https://www.nba.com/warriors/news/y', 'Warriors top Lakers behind Curry', '2026-12-07'),
+  R('https://apnews.com/article/warriors-lakers', 'Curry leads Warriors past Lakers', '2026-12-07'),
+];
+const onlyForums = [R('https://www.reddit.com/r/x/a', 'strawberries California'), R('https://www.reddit.com/r/x/b', 'strawberry state')];
+const ranking = [
+  ['The best state to grow strawberries', strawberries, 'https://www.nass.usda.gov/strawberries', '— per USDA', ['reddit.com']],
+  ['best budget headphones', headphones, 'https://www.rtings.com/headphones/best/budget', '— per RTINGS and Reddit users', []],
+  ['Warriors Lakers score Curry', warriors, null, null, ['nhl.com/kings']],
+  ['The best state to grow strawberries', onlyForums, null, '— per Reddit users', []],
+];
+
 let failed = 0;
 const fail = (message) => { failed += 1; console.log(`FAIL  ${message}`); };
 
@@ -117,7 +162,26 @@ for (const [question, ok, why] of queries) {
   }
   if (brain.DEAD_END.test('The capital of Japan is Tokyo.')) fail('a normal answer was treated as a dead end');
 
-  const total = cases.length + queries.length + searching.length + followUps.length + turns.length + 2;
+  for (const [url, kind] of kinds) {
+    if (brain.trustOf(url) !== kind) fail(`${url} was "${brain.trustOf(url)}", expected "${kind}"`);
+  }
+  for (const [question, results, first, credit, gone] of ranking) {
+    const plan = brain.planFor(question);
+    const list = brain.ranked(results, plan, question);
+    if (first && list[0]?.url !== first) fail(`"${question}" ranked ${list[0]?.url} first, expected ${first}`);
+    const line = brain.creditLine(list, plan).trim();
+    if (credit && line !== credit) fail(`"${question}" credit was "${line}", expected "${credit}"`);
+    for (const g of gone) {
+      const top = list.slice(0, 3).map((r) => r.url);
+      if (top.some((u) => u.includes(g))) fail(`"${question}" kept ${g} in the top results`);
+    }
+  }
+  const syndicated = brain.deduped([R('https://a.com/1', 'Roscoe\'s Chicken and Waffles to close Hollywood location - AP'),
+    R('https://b.com/2', 'Roscoe\'s Chicken and Waffles to close Hollywood location | KTLA')]);
+  if (syndicated.length !== 1) fail('the same story on two sites was kept twice');
+
+  const total = cases.length + queries.length + searching.length + followUps.length + turns.length + 2
+    + kinds.length + ranking.length + 1;
   if (failed) {
     console.log(`\n${failed} of ${total} checks failed.`);
     process.exit(1);
