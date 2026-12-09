@@ -251,13 +251,19 @@ enum LlamaClient {
             throw LlamaError.noServer
         }
         let detailed = history.last(where: { $0.role == .user })?.detailed == true
-        let system = Engine.shared.systemPrompt(turn: turn, detailed: detailed)
-        var messages: [RequestBody.Message] = [.init(role: "system", content: system)]
-        messages += history.map { .init(role: $0.role.rawValue, content: $0.content) }
-        // Search results go right in front of the latest question, where a small model weighs them most.
-        if let searchContext, let last = messages.indices.last, messages[last].role == "user" {
-            let question = messages[last].content
-            messages[last] = .init(role: "user", content: "\(searchContext)\n\nQuestion: \(question)")
+        let engine = Engine.shared
+        // The instructions and the chat so far stay the same between messages (the model reuses what
+        // it read); the search results and the turn's note go with the latest message, where a small
+        // model weighs them most.
+        var messages: [RequestBody.Message] = [.init(role: "system", content: engine.systemPrompt())]
+        messages += engine.trimHistory(history, tier: tier).map { .init(role: $0.role, content: $0.content) }
+        if let last = messages.indices.last, messages[last].role == "user" {
+            let note = engine.turnNote(turn: turn, detailed: detailed)
+            if searchContext != nil || note != nil {
+                messages[last] = .init(role: "user", content: engine.lastMessage(
+                    content: messages[last].content, context: searchContext, note: note
+                ))
+            }
         }
 
         var request = URLRequest(url: url, timeoutInterval: 600)
@@ -327,6 +333,8 @@ enum LlamaClient {
         var model = "local"
         let messages: [Message]
         var stream = true
+        /// The server reuses what it already read of the same instructions and chat.
+        var cache_prompt = true
     }
 
     /// Progress and choices the brain reports in its stream before the model's reply.

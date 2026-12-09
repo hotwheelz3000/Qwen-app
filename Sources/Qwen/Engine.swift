@@ -26,6 +26,11 @@ final class Engine: @unchecked Sendable {
             .appendingPathComponent("engine.js")
     }
 
+    /// Loads the engine ahead of the first question (called at launch, off the main thread).
+    static func warmUp() {
+        _ = shared.version
+    }
+
     private init() {
         var best = Self.load(EngineSource.embedded)
         var text = EngineSource.embedded
@@ -208,23 +213,24 @@ final class Engine: @unchecked Sendable {
 
     // MARK: Prompts
 
-    func systemPrompt(turn: String, detailed: Bool) -> String {
+    /// The model's instructions. They stay word for word the same between messages (so the model
+    /// reuses what it read); what changes per message goes in `turnNote`.
+    func systemPrompt() -> String {
         struct Input: Encodable {
             let extra: String?
             let lines: [String]
-            let detailed: Bool
-            let turn: String
             let now: Double
             let tz: Int
         }
         let extra = [Memory.promptLine, ServerSettings.systemPrompt].compactMap { $0 }.filter { !$0.isEmpty }
             .joined(separator: "\n\n")
         let input = Input(extra: extra.isEmpty ? nil : extra, lines: RemoteConfig.current.systemLines ?? [],
-                          detailed: detailed, turn: turn, now: Self.now, tz: Self.tz)
+                          now: Self.now, tz: Self.tz)
         return decodeString(call("systemPrompt", input)) ?? "Today's date is \(Date().formatted(date: .complete, time: .omitted))."
     }
 
-    func searchContext(results: [SearchResult], summary: String?, detailed: Bool, plan: String, research: Bool) -> String? {
+    func searchContext(results: [SearchResult], summary: String?, detailed: Bool, plan: String, research: Bool,
+                       tier: ModelTier) -> String? {
         struct Input: Encodable {
             let results: [SearchResult]
             let summary: String?
@@ -232,11 +238,13 @@ final class Engine: @unchecked Sendable {
             let plan: String
             let research: Bool
             let rules: [String]
+            let tier: String
             let now: Double
             let tz: Int
         }
         let input = Input(results: results, summary: summary, detailed: detailed, plan: plan, research: research,
-                          rules: RemoteConfig.current.answerRules ?? [], now: Self.now, tz: Self.tz)
+                          rules: RemoteConfig.current.answerRules ?? [], tier: tier == .fast ? "fast" : "smart",
+                          now: Self.now, tz: Self.tz)
         return decodeString(call("searchContext", input))
     }
 
@@ -254,6 +262,59 @@ final class Engine: @unchecked Sendable {
         let input = Input(messages: Self.messages(history), searched: searched, pageText: pageText, plan: plan,
                           detailed: detailed, research: research, forceSmart: forceSmart)
         return decodeString(call("pickTier", input)) == "fast" ? .fast : .smart
+    }
+
+    /// What changes per message (a reaction, Detailed), sent with the latest message.
+    func turnNote(turn: String, detailed: Bool) -> String? {
+        struct Input: Encodable {
+            let turn: String
+            let detailed: Bool
+        }
+        return decodeString(call("turnNote", Input(turn: turn, detailed: detailed)))
+    }
+
+    /// The latest message as the model gets it: search results in front, the turn's note after.
+    func lastMessage(content: String, context: String?, note: String?) -> String {
+        struct Input: Encodable {
+            let content: String
+            let context: String?
+            let note: String?
+        }
+        return decodeString(call("lastMessage", Input(content: content, context: context, note: note))) ?? content
+    }
+
+    /// The chat as the model gets it: the last few messages (fewer for the 4B), long old answers cut.
+    func trimHistory(_ history: [ChatMessage], tier: ModelTier) -> [Message] {
+        struct Input: Encodable {
+            let messages: [Message]
+            let tier: String
+        }
+        struct Item: Decodable {
+            let role: String
+            let content: String
+        }
+        let input = Input(messages: Self.messages(history), tier: tier == .fast ? "fast" : "smart")
+        guard let json = call("trimHistory", input), let data = json.data(using: .utf8),
+              let items = try? JSONDecoder().decode([Item].self, from: data), !items.isEmpty
+        else { return Self.messages(history) }
+        return items.map { Message(role: $0.role, content: $0.content) }
+    }
+
+    /// How a search for `question` is remembered: its key, and how long it stays fresh (seconds).
+    func cacheInfo(question: String) -> (key: String, seconds: Double)? {
+        struct Input: Encodable {
+            let question: String
+            let now: Double
+            let tz: Int
+        }
+        struct Info: Decodable {
+            let key: String
+            let ttl: Double
+        }
+        guard let json = call("cacheInfo", Input(question: question, now: Self.now, tz: Self.tz)),
+              let data = json.data(using: .utf8), let info = try? JSONDecoder().decode(Info.self, from: data)
+        else { return nil }
+        return (info.key, info.ttl / 1000)
     }
 
     private func decodeString(_ json: String?) -> String? {

@@ -13,7 +13,7 @@
 
 (function (root) {
   const Engine = {};
-  Engine.VERSION = 20; // bump on every change; the app uses a downloaded copy only if it's newer
+  Engine.VERSION = 21; // bump on every change; the app uses a downloaded copy only if it's newer
   Engine.API = 1;      // bump only when the app's side of the contract changes
 
   // ---------- Text helpers ----------
@@ -1129,15 +1129,56 @@
       "This app searches the web for you when a question needs it. Never say you can't browse or access the internet. If you don't know something, say so in one sentence.",
       'Never mention "search results", "provided results" or "sources" in your answer: answer as if you simply know it.',
     ];
-    if (turn === 'reaction') {
-      out.push("The user is reacting to your last answer. Reply naturally in one or two sentences from the conversation (confirm, add a quick relevant detail, or answer what they're getting at). Don't repeat the whole answer.");
-    } else if (turn === 'about_last') {
-      out.push("The user is asking about your last answer. Answer from the conversation in a sentence or two. If the conversation truly doesn't have it, say so briefly.");
-    }
     (lines || []).filter(Boolean).forEach((l) => out.push(l));
-    if (detailed) out.push('For this question the user switched on Detailed: give a full, thorough answer with the important specifics, organized with short headings or lists where it helps.');
     if (extra) out.push(extra);
     return out.join('\n\n');
+  }
+
+  // What changes from message to message (a reaction, Detailed) goes with the latest message, not
+  // in the instructions: the instructions and the chat so far then stay word for word the same,
+  // and the model reuses what it already read instead of reading it all again (faster replies).
+  function turnNote({ turn = 'new', detailed = false } = {}) {
+    const notes = [];
+    if (turn === 'reaction') notes.push("I'm reacting to your last answer: reply naturally in one or two sentences from our conversation (confirm, add a quick relevant detail, or answer what I'm getting at). Don't repeat the whole answer.");
+    else if (turn === 'about_last') notes.push("I'm asking about your last answer: answer from our conversation in a sentence or two. If it truly doesn't have it, say so briefly.");
+    if (detailed) notes.push('Detailed answer, please: a full, thorough answer with the important specifics, organized with short headings or lists where it helps.');
+    return notes.length ? notes.join(' ') : null;
+  }
+
+  // The latest message as the model gets it: search results in front, the turn note after.
+  function lastMessage({ content = '', context = null, note = null } = {}) {
+    let text = context ? `${context}\n\nQuestion: ${content}` : String(content);
+    if (note) text += `\n\n(${note})`;
+    return text;
+  }
+
+  // Less to read means a faster first word (on the iMac, reading the input is most of the wait):
+  // the 4B gets the last few messages, the 9B a few more; long old answers are cut short.
+  function trimHistory({ messages = [], tier = 'smart' } = {}) {
+    const keep = tier === 'fast' ? 6 : 12;
+    const cut = tier === 'fast' ? 1200 : 3000;
+    const recent = messages.slice(-keep);
+    while (recent.length && recent[0].role !== 'user') recent.shift();
+    return recent.map((m, i) => (m.role === 'assistant' && i < recent.length - 1 && String(m.content).length > cut
+      ? { role: m.role, content: `${String(m.content).slice(0, cut)}…` } : { role: m.role, content: String(m.content) }));
+  }
+
+  // ---------- Remembering recent searches and answers ----------
+  //
+  // The same question again soon is answered from memory: no search (no credits), and for a
+  // question with no chat before it, no model either. How long a result stays fresh depends on
+  // the kind of question; anything about right now stays fresh for a minute or two at most.
+  const FRESH_FOR = { scores: 60e3, upcoming: 10 * 60e3, event: 10 * 60e3, local: 60 * 60e3, site: 60 * 60e3,
+    product: 6 * 3600e3, fact: 6 * 3600e3, recipe: 24 * 3600e3, explain: 24 * 3600e3 };
+  const VOLATILE = /\b(now|right now|currently|live|time is it|what time|today|tonight|latest|breaking|score|scores|price|stock)\b/i;
+
+  function cacheInfo({ question = '', plan = null, now, tz } = {}) {
+    const clock = makeClock(now, tz);
+    const type = plan && plan.type ? plan.type : classify(question);
+    const normalized = lowerOf(question).replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    let ttl = FRESH_FOR[type] || 3600e3;
+    if (VOLATILE.test(question)) ttl = Math.min(ttl, 2 * 60e3);
+    return { key: `${clock.today.iso}|${type}|${normalized}`, ttl };
   }
 
   function cleanPage(text, limit = 3000) {
@@ -1151,7 +1192,7 @@
     return joined.slice(0, Math.max(limit, 500));
   }
 
-  function searchContext({ results = [], summary = null, detailed = false, plan = 'fact', research = false, rules = [], now, tz } = {}) {
+  function searchContext({ results = [], summary = null, detailed = false, plan = 'fact', research = false, rules = [], tier = 'smart', now, tz } = {}) {
     const clock = makeClock(now, tz);
     if (research) {
       const lines = ['Research notes from several web searches (newer than your training data: trust them over memory):', ''];
@@ -1172,15 +1213,19 @@
     const lines = ['Web search results (they are newer than your training data: trust them over what you remember):', ''];
     if (summary) lines.push(`Search summary: ${summary}`, '');
     lines.push('Results are listed most trusted first. Each one is labeled with the kind of source it is.', '');
-    const top = results.slice(0, 5);
+    // The 4B reads less (four results, shorter previews and pages): it starts answering sooner.
+    const fast = tier === 'fast' && !detailed;
+    const top = results.slice(0, fast ? 4 : 5);
+    const snippet = fast ? 250 : 400;
     // The first two results with page text are read in full; the rest are short previews.
     const pages = top.map((r, i) => (String(r.content || '').length > 400 ? i : -1)).filter((i) => i >= 0).slice(0, 2);
+    const pageLimit = fast ? (pages.length > 1 ? 1600 : 2200) : (pages.length > 1 ? 2500 : 3000);
     top.forEach((r, i) => {
       const where = hostOf(r.url);
       const kind = trustOf(r.url);
       const label = kind === 'forum' ? 'forum post: personal opinion' : kind === 'web' ? 'website' : `${kind} source`;
       lines.push(`[${i + 1}] ${r.title} (${where ? where.host : ''} · ${label}${r.date ? `, published ${r.date}` : ''})`);
-      lines.push(pages.includes(i) ? cleanPage(r.content, pages.length > 1 ? 2500 : 3000) : String(r.snippet || '').slice(0, 400), '');
+      lines.push(pages.includes(i) ? cleanPage(r.content, pageLimit) : String(r.snippet || '').slice(0, snippet), '');
     });
     lines.push('Facts (numbers, rankings, records, dates, who/what/where) come from official, reference and news sources. Forum posts are people\'s opinions: use them only for opinions and experiences, say so when you do ("people on Reddit say…"), and never state a forum claim as fact. If only forum posts mention a fact, say it\'s what people are saying, not confirmed.');
     lines.push('Go with what the newest reliable sources agree on. When results disagree, the newest one is usually correct: older ones may describe something still in progress that has since finished.');
@@ -1317,6 +1362,7 @@
 
   Object.assign(Engine, {
     understand, searchStart, searchNext, systemPrompt, searchContext, pickTier, isDeadEnd, selfTest,
+    turnNote, lastMessage, trimHistory, cacheInfo,
     turnPrompt, parseTurn, turnByRules, turnUnsure, clearlyNew,
     // Building blocks, exported for the tests and the brain.
     makeClock, readTime, dayLabel, weatherAsk, sportsAsk, playerAsk, siteIn, classify, planFor, needsSearch,

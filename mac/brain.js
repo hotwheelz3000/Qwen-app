@@ -20,7 +20,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-const VERSION = '20';
+const VERSION = '21';
 const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
 const SMART = 'http://127.0.0.1:8080';
 const FAST = 'http://127.0.0.1:8082';
@@ -97,7 +97,7 @@ async function complete(system, user, maxTokens) {
         headers: modelHeaders(),
         signal: AbortSignal.timeout(base === FAST ? 15000 : 25000),
         body: JSON.stringify({
-          model: 'local', max_tokens: maxTokens, temperature: 0, stream: false,
+          model: 'local', max_tokens: maxTokens, temperature: 0, stream: false, cache_prompt: true,
           messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
         }),
       });
@@ -202,10 +202,29 @@ async function readPage(url, keys) {
   return null;
 }
 
-// Carries out the engine's search steps until it's done.
-async function runSearch(state, keys, provider, progress) {
+// ---------- Remembering recent searches and answers ----------
+//
+// The same question again soon skips the search (no credits); the same first question skips the
+// model too. How long each stays fresh comes from the engine (E.cacheInfo).
+const searchCache = new Map();
+const answerCache = new Map();
+function recall(cache, key) {
+  const hit = cache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.until) { cache.delete(key); return null; }
+  return hit.value;
+}
+function keep(cache, key, ttl, value) {
+  cache.delete(key);
+  cache.set(key, { value, until: Date.now() + ttl });
+  while (cache.size > 200) cache.delete(cache.keys().next().value);
+}
+
+// Carries out the engine's search steps until it's done (or `stop()` says it's no longer wanted).
+async function runSearch(state, keys, provider, progress, stop = () => false) {
   let current = state;
   for (let i = 0; i < 20 && current.step.kind !== 'done'; i += 1) {
+    if (stop()) return { results: [], summary: null, trace: {}, stopped: true };
     const step = current.step;
     if (step.activity) progress(step.activity);
     let result = null;
@@ -260,9 +279,10 @@ async function feedback(req, res) {
 
 // Streams the model's answer to the app. With `gate`, holds back the first ~80 characters: if they
 // read like a dead end ("I couldn't find…"), nothing is sent and it returns 'dead-end'.
-async function streamAnswer(res, base, messages, { gate, isClosed }) {
+async function streamAnswer(res, base, messages, { gate, isClosed, collect }) {
+  // cache_prompt: the server reuses what it already read of the same instructions and chat.
   const upstream = await fetch(`${base}/v1/chat/completions`, {
-    method: 'POST', headers: modelHeaders(), body: JSON.stringify({ model: 'local', messages, stream: true }),
+    method: 'POST', headers: modelHeaders(), body: JSON.stringify({ model: 'local', messages, stream: true, cache_prompt: true }),
   });
   if (!upstream.ok || !upstream.body) {
     const text = await upstream.text().catch(() => '');
@@ -282,9 +302,12 @@ async function streamAnswer(res, base, messages, { gate, isClosed }) {
       const event = pending.slice(0, cut + 2);
       pending = pending.slice(cut + 2);
       if (event.startsWith('data: [DONE]')) continue;
+      let piece = '';
+      try { piece = JSON.parse(event.slice(6)).choices?.[0]?.delta?.content || ''; } catch { /* not JSON */ }
+      if (collect) collect.text += piece;
       if (open) { res.write(event); continue; }
       held.push(event);
-      try { heldText += JSON.parse(event.slice(6)).choices?.[0]?.delta?.content || ''; } catch { /* not JSON */ }
+      heldText += piece;
       if (heldText.length >= 80) {
         if (E.isDeadEnd(heldText)) {
           try { upstream.body.cancel?.(); } catch { /* ignore */ }
@@ -329,81 +352,137 @@ async function chat(req, res) {
 
   // Is the fast model up? Asked now, in parallel with everything below.
   const fastUp = online(FAST);
-  // What kind of message: the rules, or the fast model when the rules can't tell.
-  let turn = 'new';
-  if (!options.reuse) {
-    turn = E.turnByRules(history);
-    if (E.turnUnsure(history)) {
-      progress('Thinking…');
-      const prompt = E.turnPrompt(history);
-      turn = E.parseTurn(await complete(prompt.system, prompt.user, prompt.maxTokens), turn);
-    }
-  }
-  const research = options.research === true && turn !== 'reaction' && turn !== 'about_last';
-  const reading = E.understand({
-    messages: history, now: Date.now(), tz, city, config: options.config || {}, turn,
-    always: options.searchAlways !== false, auto: options.searchAuto !== false, detailed, research,
+  const config = options.config || {};
+  const always = options.searchAlways !== false;
+  const auto = options.searchAuto !== false;
+  const readWith = (turn, research) => E.understand({
+    messages: history, now: Date.now(), tz, city, config, turn, always, auto, detailed, research,
     retry: Boolean(options.reuse),
   });
+  const searchFor = (reading, research) => {
+    const search = reading.search;
+    if (!search || !(search.needed || research)) return null;
+    const cache = E.cacheInfo({ question: search.question, plan: search.plan, now: Date.now(), tz });
+    const cached = research ? null : recall(searchCache, cache.key);
+    if (cached) return { promise: Promise.resolve({ ...cached, cached: true }), cache, stop: () => {} };
+    let stopped = false;
+    const state = E.searchStart({ question: search.question, plan: search.plan, now: Date.now(), tz, city, research, config });
+    const promise = runSearch(state, keys, provider, progress, () => stopped || closed).then((outcome) => {
+      if (!outcome.stopped && outcome.results.length && !research) keep(searchCache, cache.key, cache.ttl, outcome);
+      return outcome;
+    });
+    return { promise, cache, stop: () => { stopped = true; } };
+  };
+
+  // What kind of message: the rules, or the fast model when the rules can't tell. While the model
+  // decides (2-5 s), the search the rules point to is already running; it's dropped if the model
+  // says this is a reaction, and redone if it says the topic is different.
+  let turn = options.reuse ? 'new' : E.turnByRules(history);
+  let reading = readWith(turn, false);
+  let running = null;
+  if (!options.reuse && E.turnUnsure(history)) {
+    progress('Thinking…');
+    running = searchFor(reading, false);
+    const prompt = E.turnPrompt(history);
+    const decided = E.parseTurn(await complete(prompt.system, prompt.user, prompt.maxTokens), turn);
+    if (decided !== turn) {
+      turn = decided;
+      const next = readWith(turn, false);
+      if (!next.search || !reading.search || next.search.question !== reading.search.question || !next.search.needed) {
+        if (running) running.stop();
+        running = null;
+      }
+      reading = next;
+    }
+  }
+  const research = options.research === true && !reading.talk;
+  if (research) { if (running) running.stop(); running = null; reading = readWith(turn, true); }
   const search = reading.search;
   const plan = search ? search.plan : null;
   log(`[turn] ${reading.turn}${search ? ` -> ${plan.type}${search.needed ? '' : ' (no search)'}` : ''}`);
   const trace = { turn: reading.turn, plan: plan ? plan.type : null, searchFor: search ? search.question : null };
 
+  // The same first question asked again soon: the answer we just gave, at once.
+  const firstQuestion = history.length === 1 && !research && !detailed && !options.forceSmart && !options.reuse;
+  const answerKey = firstQuestion && search ? E.cacheInfo({ question: search.question, plan, now: Date.now(), tz }) : null;
+  const remembered = answerKey ? recall(answerCache, answerKey.key) : null;
+  if (remembered) {
+    log(`[${plan.type}] remembered ${JSON.stringify(search.question.slice(0, 120))}`);
+    meta({ model: remembered.model, sources: remembered.sources, summary: remembered.summary, note: null, activity: null });
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: remembered.text } }] })}\n\n`);
+    res.write('data: [DONE]\n\n');
+    return res.end();
+  }
+
   let sources = options.reuse?.sources || null;
   let summary = options.reuse?.summary || null;
   let note = null;
   let searchedNow = false;
-  if (!sources && search && (search.needed || research)) {
-    const state = E.searchStart({ question: search.question, plan, now: Date.now(), tz, city, research, config: options.config || {} });
-    const outcome = await runSearch(state, keys, provider, progress);
-    sources = outcome.results;
-    summary = outcome.summary;
-    searchedNow = true;
-    Object.assign(trace, outcome.trace || {});
-    if (!sources.length) note = outcome.error || 'No web results found.';
-    log(`[${plan.type}] ${JSON.stringify(search.question.slice(0, 120))} -> ${JSON.stringify(outcome.query)} (${sources.length} results)${outcome.trace?.refined ? ` checked ${JSON.stringify(outcome.trace.refined)}` : ''}`);
+  if (!sources) {
+    if (!running) running = searchFor(reading, research);
+    if (running) {
+      const outcome = await running.promise;
+      sources = outcome.results;
+      summary = outcome.summary;
+      searchedNow = !outcome.cached;
+      Object.assign(trace, outcome.trace || {}, outcome.cached ? { cached: true } : {});
+      if (!sources.length) note = outcome.error || 'No web results found.';
+      log(`[${plan.type}] ${JSON.stringify(search.question.slice(0, 120))} -> ${outcome.cached ? 'remembered results' : JSON.stringify(outcome.query)} (${sources.length} results)${outcome.trace?.refined ? ` checked ${JSON.stringify(outcome.trace.refined)}` : ''}`);
+    }
   }
   if (closed) return;
 
-  const build = (found, foundSummary) => {
-    const system = E.systemPrompt({ extra: options.systemPrompt, lines: options.lines || [], detailed, turn: reading.turn, now: Date.now(), tz });
-    const messages = [{ role: 'system', content: system }, ...history];
-    const last = messages.length - 1;
-    if (found && found.length && messages[last].role === 'user') {
-      const notes = E.searchContext({ results: found, summary: foundSummary, detailed, plan: plan ? plan.type : 'fact', research, rules: options.rules || [], now: Date.now(), tz });
-      messages[last] = { role: 'user', content: `${notes}\n\nQuestion: ${messages[last].content}` };
-    }
-    return messages;
-  };
   const searched = Boolean(sources && sources.length);
   if (searched) progress(research ? `Reading ${Math.min(sources.length, 5)} articles…` : 'Reading results…');
   const pageText = Boolean(sources && sources.some((s) => String(s.content || '').length > 0));
   let chosen = E.pickTier({ messages: history, searched, pageText, plan: searched && plan ? plan.type : null, detailed, research, forceSmart: options.forceSmart === true });
   if (chosen === 'fast' && !(await fastUp)) chosen = 'smart';
+  // The instructions and the chat so far stay word for word the same between messages (the model
+  // reuses what it read); the search results and the turn's note go with the latest message.
+  const build = (found, foundSummary, tier) => {
+    const system = E.systemPrompt({ extra: options.systemPrompt, lines: options.lines || [], now: Date.now(), tz });
+    const messages = [{ role: 'system', content: system }, ...E.trimHistory({ messages: history, tier })];
+    const last = messages.length - 1;
+    if (messages[last].role === 'user') {
+      const context = found && found.length
+        ? E.searchContext({ results: found, summary: foundSummary, detailed, plan: plan ? plan.type : 'fact', research, rules: options.rules || [], tier, now: Date.now(), tz })
+        : null;
+      const turnNote = E.turnNote({ turn: reading.turn, detailed });
+      messages[last] = { role: 'user', content: E.lastMessage({ content: messages[last].content, context, note: turnNote }) };
+    }
+    return messages;
+  };
   const base = chosen === 'fast' ? FAST : SMART;
   const shown = (list) => (list && list.length ? list.map(({ content, ...rest }) => rest) : null);
   trace.model = chosen;
   remember(reading.latest, trace);
-  meta({ model: await modelName(base), sources: shown(sources), summary, note, activity: null });
+  const model = await modelName(base);
+  meta({ model, sources: shown(sources), summary, note, activity: null });
 
   const isClosed = () => closed;
-  const first = await streamAnswer(res, base, build(sources, summary), { gate: searchedNow && !research, isClosed });
-  if (first === 'dead-end' && !closed && search) {
+  const collect = { text: '' };
+  let result = await streamAnswer(res, base, build(sources, summary, chosen), { gate: searchedNow && !research, isClosed, collect });
+  let answeredBy = model;
+  if (result === 'dead-end' && !closed && search) {
     // Gave up: search once more another way (plain words, no news mode, thorough), then the 9B answers.
     progress('Looking again…');
     const state = E.searchStart({
       question: search.question, plan: { ...plan, news: false, deep: true, pages: Math.max(plan.pages, 1) },
       retrying: true, now: Date.now(), tz, city,
     });
-    const again = await runSearch(state, keys, provider, progress);
+    const again = await runSearch(state, keys, provider, progress, () => closed);
     const seen = new Set(again.results.map((r) => r.url));
     sources = [...again.results, ...(sources || []).filter((r) => !seen.has(r.url))];
     summary = again.summary || summary;
     trace.retry = { query: again.query, results: again.results.slice(0, 8).map((r) => r.url) };
     remember(reading.latest, trace);
-    meta({ model: await modelName(SMART), sources: shown(sources), summary, note: null, activity: null });
-    await streamAnswer(res, SMART, build(sources, summary), { gate: false, isClosed });
+    answeredBy = await modelName(SMART);
+    meta({ model: answeredBy, sources: shown(sources), summary, note: null, activity: null });
+    collect.text = '';
+    result = await streamAnswer(res, SMART, build(sources, summary, 'smart'), { gate: false, isClosed, collect });
+  }
+  if (answerKey && result === 'ok' && collect.text.trim() && !E.isDeadEnd(collect.text)) {
+    keep(answerCache, answerKey.key, answerKey.ttl, { text: collect.text, model: answeredBy, sources: shown(sources), summary });
   }
   res.end();
 }

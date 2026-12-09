@@ -114,10 +114,8 @@ enum Sports {
         return await withTaskGroup(of: (Int, Board?).self) { group in
             for (offset, stamp) in stamps {
                 group.addTask {
-                    guard let url = URL(string: base + stamp) else { return (offset, nil) }
-                    var request = URLRequest(url: url, timeoutInterval: 10)
-                    request.setValue("application/json", forHTTPHeaderField: "Accept")
-                    guard let (data, _) = try? await URLSession.shared.data(for: request) else { return (offset, nil) }
+                    guard let url = URL(string: base + stamp),
+                          let data = await Fetch.data(url, fresh: 60) else { return (offset, nil) }
                     return (offset, try? JSONDecoder().decode(Board.self, from: data))
                 }
             }
@@ -248,7 +246,7 @@ enum Sports {
         formatter.dateFormat = "yyyyMMdd"
         let base = "https://site.api.espn.com/apis/site/v2/sports/\(ask.league.path)"
         guard let boardURL = URL(string: "\(base)/scoreboard?dates=\(formatter.string(from: date))"),
-              let (data, _) = try? await URLSession.shared.data(from: boardURL),
+              let data = await Fetch.data(boardURL, fresh: 60),
               let board = try? JSONDecoder().decode(Board.self, from: data)
         else { return nil }
         let games = (board.events ?? []).filter { $0.status?.type?.state != "pre" }
@@ -261,7 +259,7 @@ enum Sports {
             for game in games {
                 group.addTask {
                     guard let url = URL(string: "\(base)/summary?event=\(game.id)"),
-                          let (data, _) = try? await URLSession.shared.data(from: url),
+                          let data = await Fetch.data(url, fresh: 60),
                           let summary = try? JSONDecoder().decode(Summary.self, from: data)
                     else { return nil }
                     for side in summary.boxscore?.players ?? [] {
@@ -396,10 +394,7 @@ enum Sports {
         let query = individual ? "" : "?dates=\(stamp)"
         guard let url = URL(string: "https://site.api.espn.com/apis/site/v2/sports/\(ask.league.path)/scoreboard\(query)")
         else { return nil }
-        var request = URLRequest(url: url, timeoutInterval: 10)
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
+        guard let data = await Fetch.data(url, fresh: 60),
               let feed = try? JSONDecoder().decode(Feed.self, from: data)
         else { return nil }
 

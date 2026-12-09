@@ -100,6 +100,37 @@ enum WebSearch {
     /// the engine asks for several), quick model calls and page reads, until the engine says done.
     static func run(question: String, research: Bool, away: Bool,
                     progress: @escaping @MainActor @Sendable (String) -> Void) async -> SearchOutcome {
+        // The same question again soon: the results from a moment ago (no search, no credits).
+        let memory = research ? nil : Engine.shared.cacheInfo(question: question)
+        if let memory, let kept = await Remembered.shared.recall(memory.key) { return kept }
+        let outcome = await runSteps(question: question, research: research, away: away, progress: progress)
+        if let memory, !outcome.results.isEmpty {
+            await Remembered.shared.keep(memory.key, outcome, for: memory.seconds)
+        }
+        return outcome
+    }
+
+    /// Searches kept for as long as the engine says they stay fresh.
+    private actor Remembered {
+        static let shared = Remembered()
+        private var kept: [String: (outcome: SearchOutcome, until: Date)] = [:]
+
+        func recall(_ key: String) -> SearchOutcome? {
+            guard let hit = kept[key], hit.until > Date() else {
+                kept[key] = nil
+                return nil
+            }
+            return hit.outcome
+        }
+
+        func keep(_ key: String, _ outcome: SearchOutcome, for seconds: Double) {
+            if kept.count > 100 { kept = kept.filter { $0.value.until > Date() } }
+            kept[key] = (outcome, Date().addingTimeInterval(seconds))
+        }
+    }
+
+    private static func runSteps(question: String, research: Bool, away: Bool,
+                                 progress: @escaping @MainActor @Sendable (String) -> Void) async -> SearchOutcome {
         guard var state = Engine.shared.searchStart(question: question, research: research) else {
             return SearchOutcome(results: [], summary: nil, error: "The search engine didn't load.")
         }

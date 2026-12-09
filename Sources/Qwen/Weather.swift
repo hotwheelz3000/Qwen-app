@@ -68,8 +68,7 @@ enum Weather {
             .init(name: "forecast_days", value: "16"),
         ]
         guard let url = parts?.url,
-              let (data, response) = try? await URLSession.shared.data(from: url),
-              (response as? HTTPURLResponse)?.statusCode == 200,
+              let data = await Fetch.data(url, fresh: 600),
               let forecast = try? JSONDecoder().decode(Forecast.self, from: data),
               let daily = forecast.daily, let dates = daily.time
         else { return nil }
@@ -162,7 +161,7 @@ enum Weather {
             .init(name: "current", value: "us_aqi"),
         ]
         guard let url = parts?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let data = await Fetch.data(url, fresh: 600),
               let air = try? JSONDecoder().decode(Air.self, from: data),
               let value = air.current?.us_aqi
         else { return nil }
@@ -194,7 +193,7 @@ enum Weather {
         parts?.queryItems = [.init(name: "name", value: name), .init(name: "count", value: "10"),
                              .init(name: "language", value: "en")]
         guard let url = parts?.url,
-              let (data, _) = try? await URLSession.shared.data(from: url),
+              let data = await Fetch.data(url, fresh: 86400),
               let found = try? JSONDecoder().decode(Results.self, from: data).results, !found.isEmpty
         else { return nil }
         let pick = found.first { candidate in

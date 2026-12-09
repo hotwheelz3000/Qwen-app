@@ -55,6 +55,7 @@ final class ChatStore {
 
     init() {
         load()
+        Task.detached(priority: .utility) { Engine.warmUp() }
         Task {
             await RemoteConfig.refresh()
             await Engine.refresh()
@@ -445,10 +446,19 @@ final class ChatStore {
                         setSearch(note: outcome.error ?? "No web results found.", sources: nil, replyID: replyID, in: conversationID)
                     }
                 }
+                // Fast 4B for lookups and short things, smart 9B for the rest (and whenever the 4B is down).
+                let searched = sources?.isEmpty == false
+                let pageText = sources?.contains { $0.content?.isEmpty == false } ?? false
+                var tier = Engine.shared.pickTier(
+                    history: history, searched: searched, pageText: pageText,
+                    plan: searched ? plan : nil, detailed: detailed, research: research, forceSmart: forceSmart
+                )
+                if tier == .fast && !fastOnline { tier = .smart }
+                // The results as the chosen model reads them (the 4B gets a shorter version).
                 var searchContext: String?
                 if let sources, !sources.isEmpty {
                     searchContext = Engine.shared.searchContext(
-                        results: sources, summary: summary, detailed: detailed, plan: plan, research: research
+                        results: sources, summary: summary, detailed: detailed, plan: plan, research: research, tier: tier
                     )
                     setSearch(note: nil, sources: sources, replyID: replyID, in: conversationID)
                     setSummary(summary, replyID: replyID, in: conversationID)
@@ -456,13 +466,6 @@ final class ChatStore {
                 } else {
                     activity = nil
                 }
-                // Fast 4B for lookups and short things, smart 9B for the rest (and whenever the 4B is down).
-                let pageText = sources?.contains { $0.content?.isEmpty == false } ?? false
-                var tier = Engine.shared.pickTier(
-                    history: history, searched: searchContext != nil, pageText: pageText,
-                    plan: searchContext != nil ? plan : nil, detailed: detailed, research: research, forceSmart: forceSmart
-                )
-                if tier == .fast && !fastOnline { tier = .smart }
                 setModel(Self.label(for: tier == .fast ? fastModelID : modelID), replyID: replyID, in: conversationID)
                 request = try LlamaClient.chatRequest(
                     history: history, away: usingAway, tier: tier, turn: reading?.turn ?? "new",

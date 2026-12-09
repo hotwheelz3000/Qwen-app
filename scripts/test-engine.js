@@ -336,8 +336,24 @@ const usda = [R('https://www.nass.usda.gov/strawberries', 'Where strawberries ar
 }
 
 // ---------- Prompts ----------
-const system = E.systemPrompt({ now: AFTER_MIDNIGHT, tz: TZ, turn: 'reaction' });
-check(system.includes('Wednesday, December 9, 2026') && system.includes('reacting to your last answer'), 'system prompt date or reaction line');
+const system = E.systemPrompt({ now: AFTER_MIDNIGHT, tz: TZ });
+check(system.includes('Wednesday, December 9, 2026') && !system.includes('reacting'), 'system prompt date, or a per-message line in it');
+// The instructions stay the same from message to message (the model reuses what it read); the
+// turn's note rides on the latest message.
+check(E.systemPrompt({ now: AFTER_MIDNIGHT, tz: TZ, turn: 'reaction', detailed: true }) === system, 'system prompt changes with the turn');
+check(/reacting to your last answer/.test(E.turnNote({ turn: 'reaction' })) && E.turnNote({ turn: 'new' }) === null, 'turn notes');
+check(E.lastMessage({ content: 'why?', note: 'n' }) === 'why?\n\n(n)' && E.lastMessage({ content: 'q', context: 'c' }) === 'c\n\nQuestion: q', 'last message');
+// The 4B reads less.
+const long = Array.from({ length: 21 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: i % 2 ? 'x'.repeat(5000) : `q${i}` }));
+const trimmed = E.trimHistory({ messages: long, tier: 'fast' });
+check(trimmed.length <= 6 && trimmed[0].role === 'user' && trimmed.every((m) => m.content.length <= 1201), `trimmed history ${trimmed.length}`);
+check(E.searchContext({ results: strawberries, tier: 'fast', now: NOON_TUE, tz: TZ }).length < E.searchContext({ results: strawberries, now: NOON_TUE, tz: TZ }).length, 'the 4B gets a shorter context');
+// Remembering: same question, same day, same key; scores stay fresh a minute, recipes a day.
+const c1 = E.cacheInfo({ question: 'Chocolate chip cookie recipe?', now: NOON_TUE, tz: TZ });
+const c2 = E.cacheInfo({ question: 'chocolate chip cookie recipe', now: NOON_TUE + 3600e3, tz: TZ });
+check(c1.key === c2.key && c1.ttl === 24 * 3600e3, `cache key/ttl ${json(c1)} ${json(c2)}`);
+check(E.cacheInfo({ question: 'lakers score', now: NOON_TUE, tz: TZ }).ttl <= 2 * 60e3, 'scores stay fresh only briefly');
+check(E.cacheInfo({ question: 'what time is it in Tokyo', now: NOON_TUE, tz: TZ }).ttl <= 2 * 60e3, 'time questions stay fresh only briefly');
 const context = E.searchContext({ results: strawberries, plan: 'upcoming', now: NOON_TUE, tz: TZ });
 check(context.includes('forum post: personal opinion') && context.includes('has not happened yet'), 'search context labels or upcoming rule');
 check(E.isDeadEnd("I couldn't find anything about that") && !E.isDeadEnd('The capital of Japan is Tokyo.'), 'dead-end check');
