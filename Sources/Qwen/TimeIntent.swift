@@ -111,7 +111,13 @@ struct TimeIntent: Equatable, Sendable {
             days = [ahead]; label = weekdays[index].capitalized
         }
 
-        let past = pastWords.contains { has($0, in: lower) } || (days?.first ?? 0) < 0
+        // "Tomorrow and the next day", "Friday and the day after": one more day.
+        if let named = days, named.count == 1,
+           ["and the next day", "and the day after", "and the following day"].contains(where: { lower.contains($0) }) {
+            days = [named[0], named[0] + 1]
+            label = "\(label ?? "") and \(dayLabel(named[0] + 1, now: now, calendar: calendar))"
+        }
+                let past = pastWords.contains { has($0, in: lower) } || (days?.first ?? 0) < 0
         let mode: Mode
         if past {
             mode = .past

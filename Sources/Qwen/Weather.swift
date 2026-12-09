@@ -39,7 +39,15 @@ enum Weather {
                         candidate = String(candidate[..<cut.lowerBound])
                     }
                 }
+                // "… and the next day", "… and Friday": the place ends at "and".
+                if let cut = candidate.lowercased().range(of: " and ") { candidate = String(candidate[..<cut.lowerBound]) }
                 candidate = candidate.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+                // "For tomorrow", "for the next day", "for Friday": a time, not a place.
+                let lowered = candidate.lowercased()
+                let timeStarts = ["today", "tonight", "tomorrow", "this ", "next ", "the next", "the day", "day after",
+                                  "the following", "now", "later", "the rest", "sunday", "monday", "tuesday",
+                                  "wednesday", "thursday", "friday", "saturday", "the weekend", "the week"]
+                if lowered == "this" || lowered == "next" || timeStarts.contains(where: { lowered.hasPrefix($0) }) { continue }
                 let words = ["the", "the morning", "the afternoon", "the evening", "the week", "the weekend",
                              "a", "my area", "here", "my city", "town", "night", "the night", "noon", "work",
                              "home", "school", "the moment", "general", "a bit", "an hour", "the day"]
