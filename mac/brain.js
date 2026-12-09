@@ -17,7 +17,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-const VERSION = '11';
+const VERSION = '12';
 const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
 const SMART = 'http://127.0.0.1:8080';
 const FAST = 'http://127.0.0.1:8082';
@@ -134,13 +134,60 @@ async function needsSearchSelective(text) {
   return isBreaking(text) || quickGuess(text);
 }
 
-function searchQuestion(messages) {
+// ---------- Conversation: what kind of message is this? ----------
+//
+//   reaction    a comment on the last answer ("that's it?", "wow", "lol"): reply naturally, no search
+//   about_last  a question the conversation already answers ("why?", "which one?"): no search
+//   follow_up   needs new info on the same topic ("what about tomorrow?"): search, joined with the topic
+//   new         a different subject: search on its own
+const REACTION = /^(that'?s (it|all|crazy|wild|cool|nice|great|good|funny|sad)|is that (it|all|right|true)|really|wow|whoa|nice|cool|ok(ay)?|lol|lmao|haha+|damn|dang|crazy|wild|interesting|no way|for real|fr|seriously|got it|thanks?( you)?|thank you|thx|great|awesome|perfect|bet|word|facts|true|hmm+|oh+|ah+|yikes|sheesh|ugh|nah|yep|yup|yes|no)\b[\s.!?]*$/i;
+
+// The quick, rule-based answer; also the fallback when the model doesn't reply.
+function turnKindByRules(history) {
+  const asks = history.filter((m) => m.role === 'user');
+  const last = String(asks[asks.length - 1]?.content || '').trim();
+  if (!history.some((m) => m.role === 'assistant')) return 'new';
+  if (REACTION.test(last)) return 'reaction';
+  const words = last.split(/\s+/).filter(Boolean);
+  const namesSubject = Boolean(site(last))
+    || words.slice(1).some((w) => /^[A-Z]/.test(w) && w.length > 1 && w !== 'I' && !w.startsWith("I'"));
+  if (!namesSubject && words.length <= 3 && /^(why|how come|how|which|who|what do you mean|what does that mean|huh|wait)\b/i.test(last)) {
+    return 'about_last';
+  }
+  const lower = last.toLowerCase();
+  if (!namesSubject && (words.length <= 4 || (words.length <= 10 && FOLLOW_UP.some((p) => lower.startsWith(p))))) {
+    return 'follow_up';
+  }
+  return 'new';
+}
+
+// The fast model reads the last few messages and names the kind (1-2 s); rules if it can't.
+async function turnKind(history) {
+  const ruled = turnKindByRules(history);
+  if (!history.some((m) => m.role === 'assistant')) return 'new';
+  if (ruled === 'reaction') return 'reaction';
+  const recent = history.slice(-5).map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.content).slice(0, 500)}`).join('\n');
+  const system = 'Classify the LAST user message in this chat. Reply with exactly one word:\n'
+    + 'reaction - a comment or feeling about the last answer, no real question (e.g. "that\'s it?", "wow", "nice")\n'
+    + 'about_last - a question the chat already answers or that asks about the last answer (e.g. "why?", "which one won?", "what does that mean?")\n'
+    + 'follow_up - needs new information about the same topic (e.g. "what about tomorrow?", "and the Lakers?")\n'
+    + 'new - a different subject';
+  const reply = (await complete(system, recent, 4) || '').toLowerCase();
+  for (const kind of ['about_last', 'follow_up', 'reaction', 'new']) {
+    if (reply.includes(kind) || reply.includes(kind.replace('_', ' '))) return kind;
+  }
+  return ruled;
+}
+
+function searchQuestion(messages, kind = null) {
   const asks = messages.filter((m) => m.role === 'user').map((m) => String(m.content || ''));
   if (!asks.length) return null;
   const last = asks[asks.length - 1];
   const lower = last.toLowerCase().trim();
   if (ACKS.has(lower.replace(/[^\p{L}\p{N} ]/gu, '').trim())) return null;
   if (asks.length < 2) return last;
+  if (kind === 'follow_up') return `${asks[asks.length - 2]}\nFollow-up: ${last}`;
+  if (kind === 'new') return last;
   const count = lower.split(/\s+/).filter(Boolean).length;
   // A message that names its own subject (a name, a site) stands alone, however short.
   const namesSubject = Boolean(site(last))
@@ -552,14 +599,21 @@ function pickTier(messages, searched, pageText) {
 
 // ---------- The chat endpoint ----------
 
-function systemPrompt(extra, detailed) {
+function systemPrompt(extra, detailed, kind) {
   const today = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
   const lines = [
     `Today's date is ${today}.`,
-    'Answer directly: lead with the answer, keep it short, no preamble, no closing notes or caveats unless they matter. Add detail only when asked.',
+    'Talk like a friendly, sharp person texting a friend: natural, warm, plain words. Lead with the answer and keep it short; add detail only when asked. No preamble, no closing notes or caveats unless they matter.',
+    'Use a list only for several items (games, steps, ingredients); otherwise write normal sentences.',
+    'Remember the conversation: when the user reacts to or asks about something you said, reply to that, like a person would.',
     "This app searches the web for you when a question needs it. Never say you can't browse or access the internet. If you don't know something, say so in one sentence.",
     'Never mention "search results", "provided results" or "sources" in your answer: answer as if you simply know it.',
   ];
+  if (kind === 'reaction') {
+    lines.push("The user is reacting to your last answer. Reply naturally in one or two sentences from the conversation (confirm, add a quick relevant detail, or answer what they're getting at). Don't repeat the whole answer.");
+  } else if (kind === 'about_last') {
+    lines.push("The user is asking about your last answer. Answer from the conversation in a sentence or two. If the conversation truly doesn't have it, say so briefly.");
+  }
   if (detailed) lines.push('For this question the user switched on Detailed: give a full, thorough answer with the important specifics, organized with short headings or lists where it helps.');
   if (extra) lines.push(extra);
   return lines.join('\n\n');
@@ -657,8 +711,12 @@ async function chat(req, res) {
   let closed = false;
   res.on('close', () => { closed = true; });
 
-  const question = searchQuestion(history);
+  // Reactions and questions about the last answer are answered from the chat, without searching.
+  const kind = options.reuse ? 'new' : await turnKind(history);
+  const talk = kind === 'reaction' || kind === 'about_last';
+  const question = talk ? null : searchQuestion(history, kind);
   const plan = question ? planFor(question) : { type: 'chat', ...PLAYBOOK.fact, tier: 'fast' };
+  log(`[turn] ${kind}${question ? ` -> ${plan.type}` : ''}`);
   let sources = options.reuse?.sources || null;
   let summary = options.reuse?.summary || null;
   let note = null;
@@ -683,7 +741,7 @@ async function chat(req, res) {
 
   const detailed = options.detailed === true;
   const build = (found, foundSummary) => {
-    const messages = [{ role: 'system', content: systemPrompt(options.systemPrompt, detailed) }, ...history];
+    const messages = [{ role: 'system', content: systemPrompt(options.systemPrompt, detailed, kind) }, ...history];
     if (found && found.length) {
       const last = messages.length - 1;
       if (messages[last].role === 'user') {
@@ -764,4 +822,6 @@ try {
 
 if (require.main === module) startServer();
 
-module.exports = { classify, planFor, PLAYBOOK, shapedQuery, needsSearch, searchQuestion, site, sourceName, DEAD_END };
+module.exports = {
+  classify, planFor, PLAYBOOK, shapedQuery, needsSearch, searchQuestion, site, sourceName, DEAD_END, turnKindByRules,
+};

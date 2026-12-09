@@ -66,6 +66,22 @@ const followUps = [
   [['Last night nba scores', 'thanks'], null],
 ];
 
+// Conversation: what kind of message each one is, given the chat before it (the rules the brain
+// falls back on when the model doesn't answer). Reactions and questions about the last answer
+// never search.
+const espnTonight = 'NBA, Tuesday, Dec 8\n\n- Celtics 111, Hawks 97 · Final\n- Spurs 71, Grizzlies 58 · 8:08 - 3rd';
+const turns = [
+  [['NBA games tonight', espnTonight, "That's it"], 'reaction'],
+  [['NBA games tonight', espnTonight, 'really?'], 'reaction'],
+  [['NBA games tonight', espnTonight, 'lol'], 'reaction'],
+  [['NBA games tonight', espnTonight, 'why?'], 'about_last'],
+  [['NBA games tonight', espnTonight, 'who won?'], 'about_last'],
+  [['NBA games tonight', espnTonight, 'what about tomorrow'], 'follow_up'],
+  [['Chocolate chip cookie recipe', 'Here it is…', 'from the web'], 'follow_up'],
+  [['How many points did Steph Curry score', 'Curry: 47 PTS…', "Why is Roscoe's closing"], 'new'],
+  [['hi'], 'new'],
+];
+
 let failed = 0;
 const fail = (message) => { failed += 1; console.log(`FAIL  ${message}`); };
 
@@ -91,12 +107,17 @@ for (const [question, ok, why] of queries) {
     const isJoined = result === null ? null : result.includes('Follow-up:');
     if (isJoined !== joined) fail(`follow-up ${JSON.stringify(asks)} joined=${isJoined}, expected ${joined}`);
   }
+  for (const [messages, expected] of turns) {
+    const history = messages.map((content, i) => ({ role: i % 2 === 0 ? 'user' : 'assistant', content }));
+    const actual = brain.turnKindByRules(history);
+    if (actual !== expected) fail(`turn ${JSON.stringify(messages[messages.length - 1])} was ${actual}, expected ${expected}`);
+  }
   if (!brain.DEAD_END.test("I couldn't find a recipe for meatball salad in the provided results.")) {
     fail('dead-end answers are not recognized');
   }
   if (brain.DEAD_END.test('The capital of Japan is Tokyo.')) fail('a normal answer was treated as a dead end');
 
-  const total = cases.length + queries.length + searching.length + followUps.length + 2;
+  const total = cases.length + queries.length + searching.length + followUps.length + turns.length + 2;
   if (failed) {
     console.log(`\n${failed} of ${total} checks failed.`);
     process.exit(1);

@@ -1,1 +1,1 @@
-Read aloud: pick any English voice on your iPhone (Premium and Enhanced voices first), set the speed, and preview it in Settings → Read aloud.
+More conversational (on your Mac, via Update Mac now): reactions like "that's it?" or "wow" and questions about the last answer get a natural reply from the chat instead of a new search, and answers read more like a person texting.
