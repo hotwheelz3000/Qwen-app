@@ -17,6 +17,9 @@ final class Engine: @unchecked Sendable {
     private let lock = NSLock()
     private var context: JSContext?
     private(set) var version = 0
+    /// The source of the engine in use, so a changed copy on GitHub is noticed even when its
+    /// version number wasn't bumped.
+    private var source = ""
 
     private static var cacheURL: URL? {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
@@ -25,12 +28,15 @@ final class Engine: @unchecked Sendable {
 
     private init() {
         var best = Self.load(EngineSource.embedded)
-        if let url = Self.cacheURL, let text = try? String(contentsOf: url, encoding: .utf8),
-           let cached = Self.load(text), cached.version > (best?.version ?? 0) {
+        var text = EngineSource.embedded
+        if let url = Self.cacheURL, let cachedText = try? String(contentsOf: url, encoding: .utf8),
+           let cached = Self.load(cachedText), cached.version > (best?.version ?? 0) {
             best = cached
+            text = cachedText
         }
         context = best?.context
         version = best?.version ?? 0
+        source = text
     }
 
     /// Calls Engine[name] with a JSON array of arguments and hands back its result as JSON.
@@ -66,16 +72,28 @@ final class Engine: @unchecked Sendable {
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let text = String(data: data, encoding: .utf8),
-              let loaded = load(text), loaded.version > shared.version
+              text != shared.currentSource,
+              let loaded = load(text), loaded.version >= shared.version
         else { return }
         if let url = cacheURL {
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? data.write(to: url, options: .atomic)
         }
-        shared.lock.lock()
-        shared.context = loaded.context
-        shared.version = loaded.version
-        shared.lock.unlock()
+        shared.install(loaded.context, version: loaded.version, source: text)
+    }
+
+    private func install(_ context: JSContext, version: Int, source: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.context = context
+        self.version = version
+        self.source = source
+    }
+
+    private var currentSource: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return source
     }
 
     /// Calls Engine[name](...args) with JSON in and out. nil if the engine threw.
