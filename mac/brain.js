@@ -172,12 +172,26 @@ function turnKindByRules(history) {
   return 'new';
 }
 
+const POINTS_BACK = /\b(it|its|that|this|those|these|they|them|their|he|him|his|she|her|there|then|same|one|ones|else|instead|also|too)\b/i;
+function clearlyNew(history) {
+  const asks = history.filter((m) => m.role === 'user');
+  const last = String(asks[asks.length - 1]?.content || '').trim();
+  const words = last.split(/\s+/).filter(Boolean);
+  const namesSubject = Boolean(site(last))
+    || words.slice(1).some((w) => /^[A-Z]/.test(w) && w.length > 1 && w !== 'I' && !w.startsWith("I'"));
+  if (namesSubject && words.length >= 3) return true;
+  return words.length >= 7 && !POINTS_BACK.test(last);
+}
+
 // The fast model reads the last few messages and names the kind (1-2 s); rules if it can't.
 async function turnKind(history) {
   const ruled = turnKindByRules(history);
   if (!history.some((m) => m.role === 'assistant')) return 'new';
   if (ruled === 'reaction') return 'reaction';
-  const recent = history.slice(-5).map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.content).slice(0, 500)}`).join('\n');
+  // A clear new question skips the model (it costs 2-5 s on the iMac): one that names its own
+  // subject, or a full question that doesn't point back at the last answer.
+  if (ruled === 'new' && clearlyNew(history)) return 'new';
+  const recent = history.slice(-4).map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.content).slice(0, 300)}`).join('\n');
   const system = 'Classify the LAST user message in this chat. Reply with exactly one word:\n'
     + 'reaction - a comment or feeling about the last answer, no real question (e.g. "that\'s it?", "wow", "nice")\n'
     + 'about_last - a question the chat already answers or that asks about the last answer (e.g. "why?", "which one won?", "what does that mean?")\n'
@@ -255,6 +269,16 @@ async function online(base) {
     const res = await fetch(`${base}/v1/models`, { headers: modelHeaders(), signal: AbortSignal.timeout(2000) });
     return res.ok;
   } catch { return false; }
+}
+
+// The model's name barely changes: asked once a minute, not on every answer.
+const names = new Map();
+async function modelNameCached(base) {
+  const hit = names.get(base);
+  if (hit && Date.now() - hit.at < 60000) return hit.name;
+  const name = await modelName(base);
+  names.set(base, { name, at: Date.now() });
+  return name;
 }
 
 async function modelName(base) {
@@ -1079,6 +1103,8 @@ async function chat(req, res) {
   let closed = false;
   res.on('close', () => { closed = true; });
 
+  // Is the fast model up? Asked now, in parallel with everything below, not after the search.
+  const fastUp = online(FAST);
   // Reactions and questions about the last answer are answered from the chat, without searching.
   const kind = options.reuse ? 'new' : await turnKind(history);
   const talk = kind === 'reaction' || kind === 'about_last';
@@ -1143,12 +1169,12 @@ async function chat(req, res) {
   if (searched) meta({ activity: researching ? `Reading ${Math.min(sources.length, 5)} articles…` : 'Reading results…' });
   const pageText = Boolean(sources && sources.some((s) => (s.content || '').length > 0));
   let chosen = options.forceSmart || detailed || researching ? 'smart' : searched ? plan.tier : pickTier(history, searched, pageText);
-  if (chosen === 'fast' && !(await online(FAST))) chosen = 'smart';
+  if (chosen === 'fast' && !(await fastUp)) chosen = 'smart';
   const base = chosen === 'fast' ? FAST : SMART;
   const shown = (list) => (list && list.length ? list.map(({ content, ...rest }) => rest) : null);
   trace.model = chosen;
   remember(asked, trace);
-  meta({ model: await modelName(base), sources: shown(sources), summary, note, activity: null });
+  meta({ model: await modelNameCached(base), sources: shown(sources), summary, note, activity: null });
 
   const isClosed = () => closed;
   const first = await streamAnswer(res, base, build(sources, summary), {
@@ -1167,7 +1193,7 @@ async function chat(req, res) {
       remember(asked, trace);
     } catch { /* answer from what we have */ }
     const smart = SMART;
-    meta({ model: await modelName(smart), sources: shown(sources), summary, note: null, activity: null });
+    meta({ model: await modelNameCached(smart), sources: shown(sources), summary, note: null, activity: null });
     await streamAnswer(res, smart, build(sources, summary), { gate: false, after: '', isClosed });
   }
   res.end();
@@ -1213,6 +1239,6 @@ try {
 if (require.main === module) startServer();
 
 module.exports = {
-  classify, planFor, PLAYBOOK, shapedQuery, needsSearch, searchQuestion, site, sourceName, DEAD_END, turnKindByRules,
+  classify, planFor, PLAYBOOK, shapedQuery, needsSearch, searchQuestion, site, sourceName, DEAD_END, turnKindByRules, clearlyNew,
   trustOf, ranked, deduped, wantsOpinions, timeMode, ANSWER_STYLE, ANSWER_LENGTH, looksCovered, parseVerdict, ASSESS_RULES,
 };

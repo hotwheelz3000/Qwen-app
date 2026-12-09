@@ -204,6 +204,12 @@ for (const [question, ok, why] of queries) {
     if (got !== expected) fail(`verdict "${reply}" read as ${got}, expected ${expected}`);
   }
   if (/hands down|undisputed/i.test(brain.ANSWER_STYLE) && !/no hype/i.test(brain.ANSWER_STYLE)) fail('answer style lost its no-hype rule');
+  // Clear new questions skip the model check (speed); ones that point back don't.
+  const chat = (last) => [{ role: 'user', content: 'nba scores tonight' }, { role: 'assistant', content: 'Celtics 111, Hawks 97' }, { role: 'user', content: last }];
+  for (const [last, expected] of [['Why is Roscoe\'s closing', true], ['what is the best state to grow strawberries in', true],
+    ['what about tomorrow', false], ['why did they lose that one', false], ['how many points did he score in it', false]]) {
+    if (brain.clearlyNew(chat(last)) !== expected) fail(`"${last}" clearlyNew was ${!expected}, expected ${expected}`);
+  }
   for (const [question, mode] of times) {
     if (brain.timeMode(question) !== mode) fail(`"${question}" read as ${brain.timeMode(question)}, expected ${mode}`);
   }
@@ -212,7 +218,7 @@ for (const [question, ok, why] of queries) {
   if (syndicated.length !== 1) fail('the same story on two sites was kept twice');
 
   const total = cases.length + queries.length + searching.length + followUps.length + turns.length + 2
-    + kinds.length + ranking.length + 1 + 2 + 6 + 1 + times.length;
+    + kinds.length + ranking.length + 1 + 2 + 6 + 1 + times.length + 5;
   if (failed) {
     console.log(`\n${failed} of ${total} checks failed.`);
     process.exit(1);

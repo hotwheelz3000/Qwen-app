@@ -388,20 +388,30 @@ final class ChatStore {
         // Detailed and Research asks skip the instant sources and go to the full answer.
         let wantsDepth = history.last(where: { $0.role == .user })?.detailed == true
         // What the instant sources (weather, ESPN, holidays…) look at. A reaction or a question
-        // about the last answer ("that's it", "why?") is answered from the chat, never looked up;
-        // a follow-up ("what about tomorrow?") carries the topic of the question before it.
+        // about the last answer ("that's it", "why?") is answered from the chat, never looked up.
+        // The latest message wins; only when it matches no source by itself does a follow-up
+        // ("what about tomorrow?") carry the topic of the question before it, and only to the
+        // source that question went to.
         let asks = history.filter { $0.role == .user }.map(\.content)
         let turn = Turns.kind(of: history)
-        let routed: String? = switch turn {
-        case .reaction, .aboutLast: nil
-        case .followUp: asks.count >= 2 ? asks[asks.count - 2] + "\n" + asks[asks.count - 1] : asks.last
-        case .new: asks.last
+        let latest: String? = turn == .reaction || turn == .aboutLast ? nil : asks.last
+        var weatherAsk = latest.flatMap { Weather.ask(in: $0) }
+        var playerAsk = latest.flatMap { Sports.playerAsk(in: $0) }
+        var sportsAsk = latest.flatMap { Sports.ask(in: $0) }
+        if weatherAsk == nil, playerAsk == nil, sportsAsk == nil, turn == .followUp, asks.count >= 2 {
+            let before = asks[asks.count - 2]
+            let joined = before + "\n" + asks[asks.count - 1]
+            if Weather.ask(in: before) != nil {
+                weatherAsk = Weather.ask(in: joined)
+            } else if Sports.playerAsk(in: before) != nil {
+                playerAsk = Sports.playerAsk(in: joined)
+            } else if Sports.ask(in: before) != nil {
+                sportsAsk = Sports.ask(in: joined)
+            }
         }
         // Weather comes straight from Open-Meteo, without the Mac. Retry skips these instant
         // sources and asks the model.
-        if reuseSources == nil, !forceSmart, !wantsDepth,
-           let question = routed,
-           let ask = Weather.ask(in: question) {
+        if reuseSources == nil, !forceSmart, !wantsDepth, let ask = weatherAsk {
             activity = "Checking the forecast…"
             if let weather = await Weather.answer(ask), !Task.isCancelled {
                 setModel("WEATHER", replyID: replyID, in: conversationID)
@@ -412,9 +422,7 @@ final class ChatStore {
             }
         }
         // One player's line from ESPN's box scores, with the game it was in.
-        if reuseSources == nil, !forceSmart, !wantsDepth, RemoteConfig.current.espn != false,
-           let question = routed,
-           let ask = Sports.playerAsk(in: question) {
+        if reuseSources == nil, !forceSmart, !wantsDepth, RemoteConfig.current.espn != false, let ask = playerAsk {
             activity = "Checking ESPN…"
             if let line = await Sports.playerAnswer(ask), !Task.isCancelled {
                 setModel("ESPN", replyID: replyID, in: conversationID)
@@ -425,9 +433,7 @@ final class ChatStore {
             }
         }
         // Scores come straight from ESPN (no Mac needed).
-        if reuseSources == nil, !forceSmart, !wantsDepth, RemoteConfig.current.espn != false,
-           let question = routed,
-           let ask = Sports.ask(in: question) {
+        if reuseSources == nil, !forceSmart, !wantsDepth, RemoteConfig.current.espn != false, let ask = sportsAsk {
             activity = "Checking ESPN…"
             if let scores = await Sports.answer(ask), !Task.isCancelled {
                 setModel("ESPN", replyID: replyID, in: conversationID)
@@ -438,8 +444,7 @@ final class ChatStore {
             }
         }
         // Currency, dictionary, holidays, TV, music, Wikipedia: free sources, no Mac needed.
-        if reuseSources == nil, !forceSmart, !wantsDepth,
-           let question = routed {
+        if reuseSources == nil, !forceSmart, !wantsDepth, let question = latest {
             activity = "Looking it up…"
             if let instant = await Instant.answer(question), !Task.isCancelled {
                 setModel(instant.label, replyID: replyID, in: conversationID)

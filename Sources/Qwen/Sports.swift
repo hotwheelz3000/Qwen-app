@@ -103,6 +103,8 @@ enum Sports {
         var next = false
         /// The day was said ("last night", "tomorrow", "Friday"): don't look at another day.
         var dayNamed = false
+        /// Asks for results ("who won", "score"), not the schedule.
+        var results = false
     }
 
     /// nil unless the question asks for a score in a league (or about a team) this covers.
@@ -128,6 +130,7 @@ enum Sports {
         let stat = statWords.first { lower.contains($0.0) }?.1
         var ask = Ask(league: league, date: intent.date(), team: team, stat: stat, dayLabel: intent.label)
         ask.next = intent.mode == .next
+        ask.results = intent.mode == .past || ["score", "won", "win", "beat", "final", "result"].contains { lower.contains($0) }
         ask.dayNamed = !["Today", "Last night"].contains(intent.label) || lower.contains("last night") || lower.contains("tonight")
             || lower.contains("today")
         return ask
@@ -623,14 +626,14 @@ enum Sports {
         let link = "https://www.espn.com/\(ask.league.site)/scoreboard/_/date/\(stamp)"
         let source = SearchResult(title: "ESPN \(ask.league.label) scoreboard, \(day)", url: link, snippet: "", date: nil)
         // "Who won" with no day named, and nothing has finished today yet: the day before.
-        if !ask.dayNamed, ask.dayLabel == "Today", lines.count == upcoming,
-           let earlier = Calendar.current.date(byAdding: .day, value: -1, to: ask.date) {
+        if ask.results, !ask.dayNamed, ask.dayLabel == "Today", lines.count == upcoming,
+           let dayBefore = Calendar.current.date(byAdding: .day, value: -1, to: ask.date) {
             var before = ask
-            before.date = earlier
+            before.date = dayBefore
             before.dayLabel = "Yesterday"
             before.dayNamed = true
-            if let answer = await answer(before), !answer.text.contains("didn't play"), !answer.text.hasPrefix("No ") {
-                return answer
+            if let earlier = await Self.answer(before), !earlier.text.contains("didn't play"), !earlier.text.hasPrefix("No ") {
+                return earlier
             }
         }
         if lines.isEmpty {
