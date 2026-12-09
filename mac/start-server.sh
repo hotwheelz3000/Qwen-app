@@ -1,7 +1,14 @@
 #!/bin/sh
 # The smart model (Qwen3.5 9B) on port 8080. Run by the com.hotwheelz3000.qwen-server LaunchAgent.
 # Waits a moment at login so the fast model (start-fast.sh) gets the GPU first.
+# Which copy of the 9B: the one named in ~/models/9b.txt (e.g. Qwen3.5-9B-UD-IQ3_XXS.gguf, the
+# smaller, faster copy), else the usual Q4_K_M. Delete 9b.txt to go back.
 MODEL="$HOME/models/Qwen3.5-9B-Q4_K_M.gguf"
+if [ -f "$HOME/models/9b.txt" ]; then
+    CHOICE="$HOME/models/$(tr -d '[:space:]' < "$HOME/models/9b.txt")"
+    [ -f "$CHOICE" ] && MODEL="$CHOICE"
+fi
+echo "9B model: $MODEL"
 KEY=$(tr -d '[:space:]' < "$HOME/models/key.txt")
 export IMC_DEVICE=MTL0
 sleep 15
