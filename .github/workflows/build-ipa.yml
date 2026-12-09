@@ -291,3 +291,31 @@ jobs:
             --latest
           gh release edit latest --draft=false
           echo "IPA: https://github.com/$GITHUB_REPOSITORY/releases/download/latest/$file.ipa"
+
+      # A push to the "stable" branch publishes a known-good build as the "stable"
+      # release, with a fixed file name, so there's always one link to fall back to:
+      # https://github.com/<owner>/<repo>/releases/download/stable/Qwen-stable.ipa
+      # To make the current main stable: git push origin main:stable --force
+      - name: Publish as stable release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/stable'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_DISPLAY: ${{ steps.app.outputs.display }}
+          APP_NAME: ${{ steps.app.outputs.name }}
+          file: ${{ steps.stamp.outputs.file }}
+          label: ${{ steps.stamp.outputs.label }}
+        run: |
+          cp -p "xtool/$file.ipa" "xtool/$APP_NAME-stable.ipa"
+          {
+            echo "Known-good build ($file), built from ${GITHUB_SHA::7} on $label (Los Angeles time)."
+            echo "Reinstall this if a newer build misbehaves."
+            echo
+            echo "Download: https://github.com/$GITHUB_REPOSITORY/releases/download/stable/$APP_NAME-stable.ipa"
+          } > stable-notes.txt
+          gh release delete stable --yes --cleanup-tag || true
+          gh release create stable "xtool/$APP_NAME-stable.ipa" "xtool/$file.ipa" \
+            --title "$APP_DISPLAY stable" \
+            --notes-file stable-notes.txt \
+            --latest=false
+          gh release edit stable --draft=false
+          echo "Stable IPA: https://github.com/$GITHUB_REPOSITORY/releases/download/stable/$APP_NAME-stable.ipa"
