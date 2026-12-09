@@ -11,7 +11,7 @@ import Foundation
 ///          this weekend, this week, next week
 ///
 /// Late night: before 5 a.m., "today", "tonight" and "last night" mean the evening that just
-/// ended, and "tomorrow" means the coming day (the calendar's today).
+/// ended. "Tomorrow" is always the next calendar day (at 12:30 a.m. Wednesday, Thursday).
 struct TimeIntent: Equatable, Sendable {
     enum Mode: String, Sendable { case past, now, next, day }
 
@@ -66,11 +66,10 @@ struct TimeIntent: Equatable, Sendable {
         return readLine(question, now: now, calendar: calendar)
     }
 
-    /// "Tomorrow" for 1, else the weekday ("Thursday").
+    /// "Today" for 0, "Tomorrow" for 1, else the weekday ("Thursday").
     static func dayLabel(_ offset: Int, now: Date, calendar: Calendar) -> String {
-        let early = calendar.component(.hour, from: now) < 5
-        if offset == (early ? 0 : 1) { return "Tomorrow" }
-        if offset == (early ? -1 : 0) { return "Today" }
+        if offset == 1 { return "Tomorrow" }
+        if offset == 0 { return "Today" }
         let day = calendar.date(byAdding: .day, value: offset, to: now) ?? now
         return day.formatted(.dateTime.weekday(.wide))
     }
@@ -85,14 +84,14 @@ struct TimeIntent: Equatable, Sendable {
         var days: [Int]?
         var label: String?
         if lower.contains("day after tomorrow") {
-            let day = early ? 1 : 2
+            let day = 2
             days = [day]; label = dayLabel(day, now: now, calendar: calendar)
         } else if has("last night", in: lower) {
             days = [-1]; label = "Last night"
         } else if has("yesterday", in: lower) {
             days = [-1]; label = "Yesterday"
         } else if has("tomorrow", in: lower) {
-            days = [early ? 0 : 1]; label = "Tomorrow"
+            days = [1]; label = "Tomorrow"
         } else if has("tonight", in: lower) {
             days = [todayOffset]; label = early ? "Last night" : "Tonight"
         } else if has("next week", in: lower) {
