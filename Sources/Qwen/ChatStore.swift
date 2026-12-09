@@ -464,7 +464,7 @@ final class ChatStore {
                 var sources = reuseSources?.results
                 var summary = reuseSources?.summary
                 // Reactions and questions about the last answer are answered from the chat.
-                let kind = Conversation.kind(of: history)
+                let kind = Turns.kind(of: history)
                 let talking = kind == .reaction || kind == .aboutLast
                 if sources == nil, WebSearch.autoEnabled, !talking,
                    let query = SearchDecision.searchQuestion(from: history, kind: kind) {

@@ -7,7 +7,7 @@ import Foundation
 ///   aboutLast   a question the chat already answers ("why?", "who won?"): no search
 ///   followUp    needs new info on the same topic ("what about tomorrow?"): search, joined
 ///   new         a different subject: search on its own
-enum Conversation {
+enum Turns {
     enum Kind { case reaction, aboutLast, followUp, new }
 
     private static let reaction = #"(?i)^(that'?s (it|all|crazy|wild|cool|nice|great|good|funny|sad)|is that (it|all|right|true)|really|wow|whoa|nice|cool|ok(ay)?|lol|lmao|haha+|damn|dang|crazy|wild|interesting|no way|for real|fr|seriously|got it|thanks?( you)?|thank you|thx|great|awesome|perfect|bet|word|facts|true|hmm+|oh+|ah+|yikes|sheesh|ugh|nah|yep|yup|yes|no)\b[\s.!?]*$"#

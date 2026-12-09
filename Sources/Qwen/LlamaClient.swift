@@ -249,7 +249,7 @@ enum LlamaClient {
             "This app searches the web for you when a question needs it. Never say you can't browse or access the internet. If you don't know something, say so in one sentence.",
             "Never mention \"search results\", \"provided results\" or \"sources\" in your answer: answer as if you simply know it.",
         ]
-        switch Conversation.kind(of: history) {
+        switch Turns.kind(of: history) {
         case .reaction:
             system.append("The user is reacting to your last answer. Reply naturally in one or two sentences from the conversation (confirm, add a quick relevant detail, or answer what they're getting at). Don't repeat the whole answer.")
         case .aboutLast:

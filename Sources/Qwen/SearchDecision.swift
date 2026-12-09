@@ -98,7 +98,7 @@ enum SearchDecision {
 
     /// What to search for: the latest message, joined with the one before it when the latest is a short
     /// follow-up ("from the web", "what about tomorrow") that can't stand on its own.
-    static func searchQuestion(from history: [ChatMessage], kind: Conversation.Kind? = nil) -> String? {
+    static func searchQuestion(from history: [ChatMessage], kind: Turns.Kind? = nil) -> String? {
         let asks = history.filter { $0.role == .user }.map(\.content)
         guard let last = asks.last else { return nil }
         if asks.count >= 2, kind == .followUp { return "\(asks[asks.count - 2])\nFollow-up: \(last)" }
