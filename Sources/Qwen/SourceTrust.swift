@@ -29,7 +29,7 @@ enum SourceKind: Int, Comparable {
 
 /// One plan per kind of question (the brain's playbook, as far as the app's own search goes).
 struct SearchPlan {
-    enum Kind: String { case site, recipe, local, event, product, explain, fact }
+    enum Kind: String { case site, recipe, local, upcoming, event, product, explain, fact }
     enum Forums { case never, last, mix }
 
     let kind: Kind
@@ -50,6 +50,10 @@ struct SearchPlan {
         }
         if SearchDecision.wantsLocal(question) {
             return SearchPlan(kind: .local, trust: [.official, .specialist, .news, .web, .reference], forums: .last, verify: false, byDate: false)
+        }
+        // "When is the next…", "upcoming", "release date": what hasn't happened yet.
+        if TimeIntent.read(question).mode == .next {
+            return SearchPlan(kind: .upcoming, trust: [.official, .news, .specialist, .reference, .web], forums: .last, verify: true, byDate: false)
         }
         if SearchDecision.wantsArticles(question) || SearchDecision.isBreaking(question) {
             return SearchPlan(kind: .event, trust: [.news, .official, .reference, .specialist, .web], forums: .last, verify: true, byDate: true)

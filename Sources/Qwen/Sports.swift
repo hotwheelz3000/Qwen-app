@@ -81,7 +81,7 @@ enum Sports {
         "score", "scores", "game", "games", "result", "results", "won", "win", "lose", "lost", "beat",
         "final", "scoreboard", "match", "matches", "fixtures", "race", "results", "qualifying", "fight",
         "fights", "winner", "scorer", "scorers", "leaders", "leader", "stats", "points", "rebounds",
-        "assists", "performers", "scored",
+        "assists", "performers", "scored", "play", "plays", "playing", "schedule", "kickoff", "tipoff",
     ]
 
     /// Words that ask for players' numbers, not just the score.
@@ -93,14 +93,16 @@ enum Sports {
 
     struct Ask: Sendable {
         let league: League
-        let date: Date
+        var date: Date
         /// A team nickname to keep, or nil for every game.
         let team: String?
         /// ESPN's stat category to show leaders for ("points", "rebounds", "assists"), or nil for scores only.
         let stat: String?
-        let dayLabel: String
-        /// "Next Warriors game", "when do the Knicks play": the team's next game, not a day's scores.
+        var dayLabel: String
+        /// "Next Warriors game", "when is the next NBA game": what's next, not a day's scores.
         var next = false
+        /// The day was said ("last night", "tomorrow", "Friday"): don't look at another day.
+        var dayNamed = false
     }
 
     /// nil unless the question asks for a score in a league (or about a team) this covers.
@@ -109,7 +111,9 @@ enum Sports {
         let words = Set(lower.split { !$0.isLetter && !$0.isNumber }.map(String.init))
         guard scoreWords.contains(where: { words.contains($0) }) else { return nil }
         // Anything that needs reading or opinion (odds, predictions, analysis) goes to the web.
-        for skip in ["predict", "odds", "spread", "bet", "why", "analysis", "injur", "trade", "draft"] where lower.contains(skip) {
+        // So do questions about playing a sport yourself ("where can I play soccer near me").
+        for skip in ["predict", "odds", "spread", "bet", "why", "analysis", "injur", "trade", "draft", "how to play",
+                     "near me", "where can i", "rules of", "learn to", "video game", "2k", "fantasy"] where lower.contains(skip) {
             return nil
         }
         var key = leagueWords.first { lower.contains($0.0) }?.1
@@ -119,27 +123,13 @@ enum Sports {
         if key == nil, let team { key = teams[team] }
         guard let key, let league = leagues[key] else { return nil }
 
-        let calendar = Calendar.current
-        let now = Date()
-        // Before 5 a.m., "today" and "last night" both mean the day that just ended.
-        let early = calendar.component(.hour, from: now) < 5
-        let today = early ? calendar.date(byAdding: .day, value: -1, to: now) ?? now : now
-        var date = today
-        var dayLabel = early ? "Last night" : "Today"
-        if lower.contains("last night") || lower.contains("yesterday") {
-            if !early { date = calendar.date(byAdding: .day, value: -1, to: today) ?? today }
-            dayLabel = lower.contains("yesterday") ? "Yesterday" : "Last night"
-        } else if lower.contains("tomorrow") {
-            date = calendar.date(byAdding: .day, value: 1, to: early ? now : today) ?? today
-            dayLabel = "Tomorrow"
-        }
+        // When: one reading of time words for the whole app (TimeIntent).
+        let intent = TimeIntent.read(question)
         let stat = statWords.first { lower.contains($0.0) }?.1
-        var ask = Ask(league: league, date: date, team: team, stat: stat, dayLabel: dayLabel)
-        if team != nil, !lower.contains("last night"), !lower.contains("yesterday"),
-           ["next", "upcoming", "when do", "when does", "when is", "when's", "when are", "play next", "schedule"]
-            .contains(where: { lower.contains($0) }) {
-            ask.next = true
-        }
+        var ask = Ask(league: league, date: intent.date(), team: team, stat: stat, dayLabel: intent.label)
+        ask.next = intent.mode == .next
+        ask.dayNamed = !["Today", "Last night"].contains(intent.label) || lower.contains("last night") || lower.contains("tonight")
+            || lower.contains("today")
         return ask
     }
 
@@ -194,16 +184,9 @@ enum Sports {
         let key = lower.contains("wnba") ? "wnba" : lower.contains("college") ? "cbb" : "nba"
         guard let league = leagues[key] else { return nil }
 
-        let calendar = Calendar.current
-        let now = Date()
-        let early = calendar.component(.hour, from: now) < 5
-        let today = early ? calendar.date(byAdding: .day, value: -1, to: now) ?? now : now
-        var date = today
-        var given = lower.contains("tonight") || lower.contains("today")
-        if lower.contains("last night") || lower.contains("yesterday") {
-            if !early { date = calendar.date(byAdding: .day, value: -1, to: today) ?? today }
-            given = true
-        }
+        let intent = TimeIntent.read(question)
+        let date = intent.date()
+        let given = ["last night", "yesterday", "tonight", "today"].contains { lower.contains($0) }
         return PlayerAsk(name: bare, league: league, date: date, dateGiven: given)
     }
 
@@ -243,47 +226,121 @@ enum Sports {
         let events: [Event]?
     }
 
-    /// The team's next game (or the one on now): looks at today and up to two weeks ahead.
-    private static func nextGame(team: String, league: League) async -> Answer? {
+    /// ESPN scoreboards for several days at once (in parallel), keyed by days from today.
+    private static func boards(_ league: League, days: Range<Int>) async -> [Int: Board] {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd"
         let base = "https://site.api.espn.com/apis/site/v2/sports/\(league.path)/scoreboard?dates="
+        let stamps = days.compactMap { offset -> (Int, String)? in
+            Calendar.current.date(byAdding: .day, value: offset, to: Date()).map { (offset, formatter.string(from: $0)) }
+        }
+        return await withTaskGroup(of: (Int, Board?).self) { group in
+            for (offset, stamp) in stamps {
+                group.addTask {
+                    guard let url = URL(string: base + stamp) else { return (offset, nil) }
+                    var request = URLRequest(url: url, timeoutInterval: 10)
+                    request.setValue("application/json", forHTTPHeaderField: "Accept")
+                    guard let (data, _) = try? await URLSession.shared.data(for: request) else { return (offset, nil) }
+                    return (offset, try? JSONDecoder().decode(Board.self, from: data))
+                }
+            }
+            var found: [Int: Board] = [:]
+            for await (offset, board) in group { if let board { found[offset] = board } }
+            return found
+        }
+    }
+
+    /// "7:00 PM" or "Wed 7:00 PM", in the phone's time zone, always 12-hour.
+    static func localTime(_ stamp: String?, withDay: Bool) -> String? {
+        guard let stamp, let date = ISO8601DateFormatter.espn.date(from: stamp) else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .current
+        formatter.amSymbol = "AM"
+        formatter.pmSymbol = "PM"
+        formatter.dateFormat = withDay ? "EEE, MMM d · h:mm a" : "h:mm a"
+        return formatter.string(from: date)
+    }
+
+    private static func matches(_ competitor: Board.Event.Competition.Competitor, team: String) -> Bool {
         let wanted = clubAliases[team] ?? team
-        let calendar = Calendar.current
-        for offset in 0..<14 {
-            guard let day = calendar.date(byAdding: .day, value: offset, to: Date()),
-                  let url = URL(string: base + formatter.string(from: day)),
-                  let (data, _) = try? await URLSession.shared.data(from: url),
-                  let board = try? JSONDecoder().decode(Board.self, from: data)
-            else { continue }
-            for event in board.events ?? [] where event.status?.type?.state != "post" {
-                let teams = event.competitions?.first?.competitors ?? []
-                guard let mine = teams.first(where: {
-                    ($0.team?.displayName ?? "").lowercased().contains(wanted)
-                        || ($0.team?.shortDisplayName ?? "").lowercased().contains(wanted)
-                }), let other = teams.first(where: { $0.homeAway != mine.homeAway })
-                else { continue }
-                let us = mine.team?.shortDisplayName ?? team.capitalized
-                let them = other.team?.shortDisplayName ?? "?"
-                let home = mine.homeAway == "home"
-                var when = event.status?.type?.shortDetail ?? ""
-                let parser = ISO8601DateFormatter.espn
-                if let stamp = event.date, let date = parser.date(from: stamp) {
-                    when = date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day().hour().minute())
+        let names = [competitor.team?.displayName, competitor.team?.shortDisplayName].compactMap { $0?.lowercased() }
+        return names.contains { $0.contains(wanted) || $0.contains(team) }
+            || (fullNames[team].map { full in names.contains { $0.contains(full) } } ?? false)
+    }
+
+    /// Nicknames ESPN spells differently.
+    private static let fullNames = ["sixers": "76ers", "cavs": "cavaliers", "mavs": "mavericks", "wolves": "timberwolves",
+                                    "niners": "49ers", "bucs": "buccaneers"]
+
+    /// The team's next game (or the one on now): looks at today and up to two weeks ahead.
+    private static func nextGame(team: String, league: League) async -> Answer? {
+        // A week at a time, in parallel: the next game is almost always in the first.
+        for window in [0..<7, 7..<15] {
+            let found = await boards(league, days: window)
+            for offset in window.sorted() {
+                guard let board = found[offset] else { continue }
+                for event in board.events ?? [] where event.status?.type?.state != "post" {
+                    let teams = event.competitions?.first?.competitors ?? []
+                    guard let mine = teams.first(where: { matches($0, team: team) }),
+                          let other = teams.first(where: { $0.homeAway != mine.homeAway })
+                    else { continue }
+                    let us = mine.team?.shortDisplayName ?? team.capitalized
+                    let them = other.team?.shortDisplayName ?? "?"
+                    let home = mine.homeAway == "home"
+                    let when = localTime(event.date, withDay: true) ?? event.status?.type?.shortDetail ?? ""
+                    let text: String
+                    if event.status?.type?.state == "in" {
+                        let score = teams.map { "\($0.team?.shortDisplayName ?? "?") \($0.score ?? "-")" }.joined(separator: ", ")
+                        text = "The **\(us)** are playing now \(home ? "at home vs" : "at") the \(them): \(score) · \(event.status?.type?.shortDetail ?? "")"
+                    } else {
+                        text = "Next **\(us)** game: \(home ? "**home** vs the \(them)" : "**away** at the \(them)"), \(when)."
+                    }
+                    let link = "https://www.espn.com/\(league.site)/game/_/gameId/\(event.id)"
+                    return Answer(text: text, source: SearchResult(title: "ESPN schedule", url: link, snippet: "", date: nil))
                 }
-                var text: String
-                if event.status?.type?.state == "in" {
-                    let score = teams.map { "\($0.team?.shortDisplayName ?? "?") \($0.score ?? "-")" }.joined(separator: ", ")
-                    text = "The **\(us)** are playing now \(home ? "at home vs" : "at") the \(them): \(score) · \(event.status?.type?.shortDetail ?? "")"
-                } else {
-                    text = "Next **\(us)** game: \(home ? "**home** vs the \(them)" : "**away** at the \(them)"), \(when)."
-                }
-                let link = "https://www.espn.com/\(league.site)/game/_/gameId/\(event.id)"
-                return Answer(text: text, source: SearchResult(title: "ESPN schedule", url: link, snippet: "", date: nil))
             }
         }
         return nil
+    }
+
+    /// The league's next games that haven't finished: games on now, then the next day with
+    /// games still to play (up to two weeks ahead), with local 12-hour start times.
+    private static func nextSlate(_ league: League, limit: Int = 15) async -> (lines: [String], day: Date)? {
+        for window in [0..<7, 7..<15] {
+            let found = await boards(league, days: window)
+            for offset in window.sorted() {
+                guard let board = found[offset] else { continue }
+                let open = (board.events ?? []).filter { $0.status?.type?.state != "post" }
+                guard !open.isEmpty else { continue }
+                let lines = open.prefix(limit).map { event -> String in
+                    let teams = event.competitions?.first?.competitors ?? []
+                    let away = teams.first { $0.homeAway == "away" }?.team?.shortDisplayName ?? "?"
+                    let home = teams.first { $0.homeAway == "home" }?.team?.shortDisplayName ?? "?"
+                    if event.status?.type?.state == "in" {
+                        let score = teams.map { "\($0.team?.shortDisplayName ?? "?") \($0.score ?? "-")" }.joined(separator: ", ")
+                        return "- \(score) · \(event.status?.type?.shortDetail ?? "Live")"
+                    }
+                    return "- \(away) at \(home) · \(localTime(event.date, withDay: false) ?? event.status?.type?.shortDetail ?? "")"
+                }
+                let day = Calendar.current.date(byAdding: .day, value: offset, to: Date()) ?? Date()
+                return (lines, day)
+            }
+        }
+        return nil
+    }
+
+    private static func slateAnswer(_ league: League) async -> Answer? {
+        guard let slate = await nextSlate(league) else { return nil }
+        let calendar = Calendar.current
+        let day = calendar.isDateInToday(slate.day) ? "Today"
+            : calendar.isDateInTomorrow(slate.day) ? "Tomorrow"
+            : slate.day.formatted(.dateTime.weekday(.wide))
+        let date = slate.day.formatted(.dateTime.month(.abbreviated).day())
+        let link = "https://www.espn.com/\(league.site)/schedule"
+        return Answer(text: "**Next \(league.label) games · \(day), \(date)**\n\n" + slate.lines.joined(separator: "\n"),
+                      source: SearchResult(title: "ESPN \(league.label) schedule", url: link, snippet: "", date: nil))
     }
 
     private struct Summary: Decodable {
@@ -449,8 +506,10 @@ enum Sports {
             let events: [Event]?
         }
 
-        if ask.next, let team = ask.team, !ask.league.path.hasPrefix("racing/"), !ask.league.path.hasPrefix("mma/") {
-            return await nextGame(team: team, league: ask.league)
+        let individual = ask.league.path.hasPrefix("racing/") || ask.league.path.hasPrefix("mma/")
+        if ask.next, !individual {
+            if let team = ask.team { return await nextGame(team: team, league: ask.league) }
+            return await slateAnswer(ask.league)
         }
 
         let formatter = DateFormatter()
@@ -458,7 +517,6 @@ enum Sports {
         formatter.dateFormat = "yyyyMMdd"
         let stamp = formatter.string(from: ask.date)
         // Races and fight cards are weekly events: ESPN's default feed is the latest or next one.
-        let individual = ask.league.path.hasPrefix("racing/") || ask.league.path.hasPrefix("mma/")
         let query = individual ? "" : "?dates=\(stamp)"
         guard let url = URL(string: "https://site.api.espn.com/apis/site/v2/sports/\(ask.league.path)/scoreboard\(query)")
         else { return nil }
@@ -515,6 +573,7 @@ enum Sports {
         }
 
         var lines: [String] = []
+        var upcoming = 0
         // (player, team, value) for the stat asked about, across every game.
         var standouts: [(name: String, team: String, value: Double, shown: String)] = []
         for event in feed.events ?? [] {
@@ -526,16 +585,16 @@ enum Sports {
             if let team = ask.team {
                 let full = [away, home].map { ($0.team?.displayName ?? "").lowercased() }.joined(separator: " ")
                 let alias = clubAliases[team]
-                guard full.contains(team) || alias.map({ full.contains($0) }) == true || (team == "sixers" && full.contains("76ers"))
-                    || (team == "cavs" && full.contains("cavaliers")) || (team == "mavs" && full.contains("mavericks"))
-                    || (team == "wolves" && full.contains("timberwolves")) || (team == "niners" && full.contains("49ers"))
-                    || (team == "bucs" && full.contains("buccaneers"))
+                guard full.contains(team) || alias.map({ full.contains($0) }) == true
+                    || fullNames[team].map({ full.contains($0) }) == true
                 else { continue }
             }
             let state = event.status?.type?.state ?? ""
             let detail = event.status?.type?.shortDetail ?? ""
             if state == "pre" {
-                lines.append("- \(names[0]) at \(names[1]) · \(detail)")
+                upcoming += 1
+                let start = localTime(event.date, withDay: false) ?? detail
+                lines.append("- \(names[0]) at \(names[1]) · \(start)")
             } else {
                 // Winner first, in bold, when the game is over.
                 let pair = [(away, names[0]), (home, names[1])]
@@ -563,9 +622,27 @@ enum Sports {
         let day = ask.date.formatted(.dateTime.weekday(.wide).month(.abbreviated).day())
         let link = "https://www.espn.com/\(ask.league.site)/scoreboard/_/date/\(stamp)"
         let source = SearchResult(title: "ESPN \(ask.league.label) scoreboard, \(day)", url: link, snippet: "", date: nil)
+        // "Who won" with no day named, and nothing has finished today yet: the day before.
+        if !ask.dayNamed, ask.dayLabel == "Today", lines.count == upcoming,
+           let earlier = Calendar.current.date(byAdding: .day, value: -1, to: ask.date) {
+            var before = ask
+            before.date = earlier
+            before.dayLabel = "Yesterday"
+            before.dayNamed = true
+            if let answer = await answer(before), !answer.text.contains("didn't play"), !answer.text.hasPrefix("No ") {
+                return answer
+            }
+        }
         if lines.isEmpty {
             let who = ask.team.map { "The \($0.capitalized) didn't play" } ?? "No \(ask.league.label) games"
-            return Answer(text: "\(who) \(ask.dayLabel.lowercased()) (\(day)).", source: source)
+            var text = "\(who) \(ask.dayLabel.lowercased()) (\(day))."
+            // Say what's next instead of stopping there.
+            if ask.team == nil, ask.dayLabel != "Yesterday", ask.dayLabel != "Last night", let next = await slateAnswer(ask.league) {
+                text += "\n\n" + next.text
+            } else if let team = ask.team, let next = await nextGame(team: team, league: ask.league) {
+                text += " " + next.text
+            }
+            return Answer(text: text, source: source)
         }
         var text = "**\(ask.league.label), \(day)**\n\n"
         if let stat = ask.stat, !standouts.isEmpty {
@@ -573,7 +650,15 @@ enum Sports {
             text += "**Top \(stat)**\n" + top.map { "- \($0.name) (\($0.team)) \($0.shown)" }.joined(separator: "\n")
             text += "\n\n**Games**\n"
         }
-        return Answer(text: text + lines.joined(separator: "\n"), source: source)
+        text += lines.joined(separator: "\n")
+        // Today's games are all over: the next ones underneath.
+        if ask.team == nil, ask.stat == nil, upcoming == 0, ["Today", "Tonight", "Last night"].contains(ask.dayLabel),
+           Calendar.current.isDate(ask.date, inSameDayAs: Date())
+            || (ask.dayLabel == "Last night" && Calendar.current.component(.hour, from: Date()) < 5),
+           let next = await slateAnswer(ask.league), !next.text.contains("Today") {
+            text += "\n\n" + next.text
+        }
+        return Answer(text: text, source: source)
     }
 }
 

@@ -52,6 +52,21 @@ const cases = [
   ['best month to plant tomatoes in California', 'fact'],
   ['best tacos in LA', 'product', { reddit: true, forums: 'mix' }],
   ['best budget headphones under 100', 'product'],
+
+  // What's next: upcoming dates, never last week's news.
+  ['When is the next NBA game?', 'upcoming', { verify: true }],
+  ['when does stranger things season 5 come out', 'upcoming'],
+  ['next apple event', 'upcoming'],
+  ['what time does the Super Bowl start', 'upcoming'],
+  ['when was the last full moon', 'fact'],
+];
+
+// When a question is about.
+const times = [
+  ['When is the next NBA game?', 'next'], ['who won the lakers game last night', 'past'],
+  ['nba games tonight', 'day'], ['is the game on right now', 'now'], ['when was the last eclipse', 'past'],
+  ['weather tomorrow', 'day'], ['upcoming concerts in LA', 'next'], ['what did the Knicks score yesterday', 'past'],
+  ['where do I live', 'day'], ['what\'s next to the Getty', 'next'],
 ];
 
 // The query each plan searches with.
@@ -189,12 +204,15 @@ for (const [question, ok, why] of queries) {
     if (got !== expected) fail(`verdict "${reply}" read as ${got}, expected ${expected}`);
   }
   if (/hands down|undisputed/i.test(brain.ANSWER_STYLE) && !/no hype/i.test(brain.ANSWER_STYLE)) fail('answer style lost its no-hype rule');
+  for (const [question, mode] of times) {
+    if (brain.timeMode(question) !== mode) fail(`"${question}" read as ${brain.timeMode(question)}, expected ${mode}`);
+  }
   const syndicated = brain.deduped([R('https://a.com/1', 'Roscoe\'s Chicken and Waffles to close Hollywood location - AP'),
     R('https://b.com/2', 'Roscoe\'s Chicken and Waffles to close Hollywood location | KTLA')]);
   if (syndicated.length !== 1) fail('the same story on two sites was kept twice');
 
   const total = cases.length + queries.length + searching.length + followUps.length + turns.length + 2
-    + kinds.length + ranking.length + 1 + 2 + 6 + 1;
+    + kinds.length + ranking.length + 1 + 2 + 6 + 1 + times.length;
   if (failed) {
     console.log(`\n${failed} of ${total} checks failed.`);
     process.exit(1);

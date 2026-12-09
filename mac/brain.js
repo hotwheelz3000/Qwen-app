@@ -17,7 +17,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-const VERSION = '17';
+const VERSION = '18';
 const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
 const SMART = 'http://127.0.0.1:8080';
 const FAST = 'http://127.0.0.1:8082';
@@ -206,6 +206,23 @@ function searchQuestion(messages, kind = null) {
   const followUp = !namesSubject && (count <= 4 || (count <= 10 && FOLLOW_UP.some((p) => lower.startsWith(p))));
   return followUp ? `${asks[asks.length - 2]}\nFollow-up: ${last}` : last;
 }
+
+// ---------- When a question is about ----------
+// The same words as the app's TimeIntent (check-parity.js keeps them identical): past ("last
+// night", "who won"), now ("right now"), next ("next", "upcoming", "when is"), or a plain day.
+const PAST_WORDS = ['last night', 'yesterday', 'last week', 'who won', 'did they win', 'how did', 'final score', 'what was the score', 'results from', 'earlier today', 'this morning\'s', 'ago', 'when was', 'when did', 'last time'];
+const NOW_WORDS = ['right now', 'live score', 'live game', 'playing now', 'on now', 'currently', 'at the moment', 'still going', 'in progress'];
+const NEXT_WORDS = ['next', 'upcoming', 'coming up', 'when is', 'when\'s', 'when do', 'when does', 'when are', 'when will', 'what time is', 'what time does', 'what time do', 'schedule', 'release date', 'come out', 'comes out', 'coming out', 'premiere', 'starts', 'start time', 'tip off', 'tipoff', 'kickoff', 'kick off'];
+const hasPhrase = (phrase, lower) => new RegExp(`(^|[^a-z])${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^a-z])`).test(lower);
+function timeMode(text) {
+  const lower = String(text).toLowerCase().replace(/’/g, "'");
+  if (PAST_WORDS.some((w) => hasPhrase(w, lower)) || /\blast (sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/.test(lower)) return 'past';
+  if (NOW_WORDS.some((w) => hasPhrase(w, lower))) return 'now';
+  if (NEXT_WORDS.some((w) => hasPhrase(w, lower))) return 'next';
+  return 'day';
+}
+// Added to the results for "what's next" questions, so an answer never gives a date that's gone.
+const UPCOMING_RULE = 'The question asks what comes next. Give the next date or event that has not happened yet, with its date. If the results only show dates that have already passed, say when it last happened and that the next one is not announced yet.';
 
 const wantsPage = (text) => PAGE_WORDS.some((w) => text.toLowerCase().includes(w));
 const isBreaking = (text) => [...wordsOf(text)].some((w) => BREAKING.has(w)) || /this week|right now/i.test(text);
@@ -574,6 +591,8 @@ const PLAYBOOK = {
     trust: ['official', 'specialist', 'news', 'web', 'reference'], forums: 'last', verify: false },
   product: { fresh: true,  news: false, pages: 0, freshness: false, deep: false, reddit: true,  local: false, tier: 'fast',
     trust: ['specialist', 'forum', 'reference', 'news', 'official', 'web'], forums: 'mix', verify: false },
+  upcoming: { fresh: true, news: false, pages: 0, freshness: true, deep: false, reddit: false, local: false, tier: 'fast',
+    trust: ['official', 'news', 'specialist', 'reference', 'web'], forums: 'last', verify: true },
   explain: { fresh: false, news: false, pages: 0, freshness: false, deep: false, reddit: false, local: false, tier: 'smart',
     trust: ['reference', 'official', 'specialist', 'news', 'web'], forums: 'last', verify: true },
   fact:    { fresh: true,  news: false, pages: 0, freshness: false, deep: false, reddit: false, local: false, tier: 'fast',
@@ -590,6 +609,8 @@ function classify(question) {
   if (wantsPage(text) && !isBreaking(text)) return 'recipe';
   // "Is Target open now" is about a place, not news, even with "now" in it.
   if (wantsLocal(text)) return 'local';
+  // "When is the next…", "upcoming", "release date": what hasn't happened yet.
+  if (timeMode(text) === 'next') return 'upcoming';
   if (wantsArticles(text) || isBreaking(text)) return 'event';
   if (wantsOpinions(text)) return 'product';
   if (/^(how (do|does|can|should|to)|what is (a|an)|what are|define|explain)\b/i.test(text.trim())) return 'explain';
@@ -601,6 +622,7 @@ const planFor = (question) => ({ type: classify(question), ...PLAYBOOK[classify(
 // The query a plan searches with (before any model rewrite).
 function shapedQuery(question, plan, city) {
   let query = question.replace(/\n+Follow-up:\s*/, ' ').replace(/[?!.]+$/, '');
+  if (plan.type === 'upcoming' && !/\b(date|dates|schedule|release|when)\b/i.test(query)) query += ' date';
   if (plan.fresh) query = freshQuery(query);
   if (plan.local && city && !query.toLowerCase().includes(city.toLowerCase())) {
     query = `${query.replace(/\b(near me|nearby|around me)\b/gi, '').trim()} ${city}`;
@@ -691,7 +713,7 @@ async function search(question, keys, provider, city, plan = planFor(question), 
 // The app does the same when it searches by itself (WebSearch.refine); check-parity.js keeps the
 // rules below identical on both sides.
 const ASSESS_RULES = 'You check web search results before a question is answered. Decide if the results contain the specific facts the question needs: every part of it, with the actual name, number or date. Reply with exactly one line. ENOUGH if they do. READ n if result n probably has the answer on its page but the preview cuts it off. SEARCH followed by a new 2 to 8 word web search for what is missing. If the results point to different answers, search for the detail that decides between them. Use different words from the searches already tried.';
-const REFINE_TYPES = ['fact', 'explain', 'event'];
+const REFINE_TYPES = ['fact', 'explain', 'event', 'upcoming'];
 
 // Cheap check (no model): the top results mention what the question is about, a trusted source is
 // among them, and there is a summary or the question is short. Then the first search is enough.
@@ -795,7 +817,7 @@ function cleanPage(text, limit = 3000) {
   return joined.slice(0, Math.max(limit, 500));
 }
 
-function context(results, summary, detailed) {
+function context(results, summary, detailed, upcoming = false) {
   const lines = ['Web search results (they are newer than your training data: trust them over what you remember):', ''];
   if (summary) lines.push(`Search summary: ${summary}`, '');
   lines.push('Results are listed most trusted first. Each one is labeled with the kind of source it is.', '');
@@ -820,6 +842,7 @@ function context(results, summary, detailed) {
   lines.push('If it asks for scores or results: list every game you find, one per line (winner first with the score), not just one.');
   lines.push("If it asks for a recipe, steps or instructions: pick the single best result that has the full page text and give its complete recipe or steps (ingredients with amounts, then numbered steps). Don't summarize or compare several options.");
   lines.push("No citation markers. Never mention \"search results\" or \"the provided sources\": just answer. If they don't answer it, say in one sentence that you couldn't find it, and what you did find if it's close.");
+  if (upcoming) lines.push(`${UPCOMING_RULE} Today is ${dayString(new Date())}.`);
   return lines.join('\n');
 }
 
@@ -1110,7 +1133,7 @@ async function chat(req, res) {
     if (found && found.length) {
       const last = messages.length - 1;
       if (messages[last].role === 'user') {
-        const notes = researching ? researchContext(found, foundSummary) : context(found, foundSummary, detailed);
+        const notes = researching ? researchContext(found, foundSummary) : context(found, foundSummary, detailed, plan.type === 'upcoming');
         messages[last] = { role: 'user', content: `${notes}\n\nQuestion: ${messages[last].content}` };
       }
     }
@@ -1191,5 +1214,5 @@ if (require.main === module) startServer();
 
 module.exports = {
   classify, planFor, PLAYBOOK, shapedQuery, needsSearch, searchQuestion, site, sourceName, DEAD_END, turnKindByRules,
-  trustOf, ranked, deduped, wantsOpinions, ANSWER_STYLE, ANSWER_LENGTH, looksCovered, parseVerdict, ASSESS_RULES,
+  trustOf, ranked, deduped, wantsOpinions, timeMode, ANSWER_STYLE, ANSWER_LENGTH, looksCovered, parseVerdict, ASSESS_RULES,
 };

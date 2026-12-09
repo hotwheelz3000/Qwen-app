@@ -50,31 +50,14 @@ enum Weather {
             }
         }
 
-        let calendar = Calendar.current
-        let weekday = calendar.component(.weekday, from: Date()) // 1 Sunday ... 7 Saturday
-        var days = [0]
-        var label = "Today"
-        if lower.contains("tonight") {
-            label = "Tonight"
-        } else if lower.contains("tomorrow") {
-            days = [1]
-            label = "Tomorrow"
-        } else if lower.contains("weekend") {
-            let toSaturday = (7 - weekday + 7) % 7
-            days = weekday == 1 ? [0] : [toSaturday, toSaturday + 1]
-            label = "This weekend"
-        } else if lower.contains("week") || lower.contains("7 day") || lower.contains("seven day") {
-            days = Array(0..<7)
-            label = "This week"
-        } else {
-            let names = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
-            if let index = names.firstIndex(where: { lower.contains($0) }) {
-                let ahead = (index + 1 - weekday + 7) % 7
-                days = [ahead]
-                label = names[index].capitalized
-            }
-        }
-        return Ask(place: place, days: days, label: label)
+        // When: one reading of time words for the whole app (TimeIntent). A forecast can't look
+        // back, and late at night "tonight" still means the night under way.
+        let intent = TimeIntent.read(question)
+        let days = intent.days.map { max(0, $0) }.filter { $0 < 16 }
+        var label = intent.label
+        if intent.offset < 0 { label = lower.contains("tonight") ? "Tonight" : "Today" }
+        if intent.offset >= 0, lower.contains("tonight") { label = "Tonight" }
+        return Ask(place: place, days: days.isEmpty ? [0] : Array(Set(days)).sorted(), label: label)
     }
 
     struct Answer: Sendable {
@@ -124,7 +107,7 @@ enum Weather {
             .init(name: "temperature_unit", value: "fahrenheit"),
             .init(name: "wind_speed_unit", value: "mph"),
             .init(name: "timezone", value: "auto"),
-            .init(name: "forecast_days", value: "8"),
+            .init(name: "forecast_days", value: "16"),
         ]
         guard let url = parts?.url,
               let (data, response) = try? await URLSession.shared.data(from: url),

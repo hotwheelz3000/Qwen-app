@@ -178,6 +178,9 @@ enum WebSearch {
     // How every answer is written (the brain has the same lines; check-parity.js keeps them identical).
     // parity:ANSWER_STYLE
     static let answerStyle = "Answer like a knowledgeable friend, in plain words. Put the answer itself in the first sentence. Then give the reason with two or three real specifics (numbers, places, names). If it helps, add one short line on the runner-up or other context. If something about the user (like where they live) makes it useful, end with a short practical tip for them; otherwise skip it. Short paragraphs, no hype words (hands down, undisputed, game changer), no preamble, and no closing questions or caveats unless they matter. A simple fact can be one sentence."
+    // parity:UPCOMING_RULE
+    /// Added for "what's next" questions, so an answer never gives a date that has passed.
+    static let upcomingRule = "The question asks what comes next. Give the next date or event that has not happened yet, with its date. If the results only show dates that have already passed, say when it last happened and that the next one is not announced yet."
     // parity:ANSWER_LENGTH
     static let answerLength = "Answer the question below from these results in that style: a simple fact in a sentence or two, anything else in at most three short paragraphs."
 
@@ -584,7 +587,7 @@ enum WebSearch {
     }
 
     /// The block put in front of the user's question when a search ran.
-    static func context(for results: [SearchResult], summary: String?, detailed: Bool = false) -> String {
+    static func context(for results: [SearchResult], summary: String?, upcoming: Bool = false, detailed: Bool = false) -> String {
         var lines = [
             "Web search results (they are newer than your training data: trust them over what you remember):",
             "",
@@ -624,6 +627,7 @@ enum WebSearch {
         lines.append("If it asks for a recipe, steps or instructions: pick the single best result that has the full page text and give its complete recipe or steps (ingredients with amounts, then numbered steps). Don't summarize or compare several options.")
         lines += RemoteConfig.current.answerRules ?? []
         lines.append("No citation markers. Never mention \"search results\" or \"the provided sources\": just answer. If they don't answer it, say in one sentence that you couldn't find it, and what you did find if it's close.")
+        if upcoming { lines.append("\(upcomingRule) Today is \(Date().formatted(date: .long, time: .omitted)).") }
         return lines.joined(separator: "\n")
     }
 }

@@ -387,10 +387,20 @@ final class ChatStore {
         var timings: LlamaClient.StreamChunk.Timings?
         // Detailed and Research asks skip the instant sources and go to the full answer.
         let wantsDepth = history.last(where: { $0.role == .user })?.detailed == true
+        // What the instant sources (weather, ESPN, holidays…) look at. A reaction or a question
+        // about the last answer ("that's it", "why?") is answered from the chat, never looked up;
+        // a follow-up ("what about tomorrow?") carries the topic of the question before it.
+        let asks = history.filter { $0.role == .user }.map(\.content)
+        let turn = Turns.kind(of: history)
+        let routed: String? = switch turn {
+        case .reaction, .aboutLast: nil
+        case .followUp: asks.count >= 2 ? asks[asks.count - 2] + "\n" + asks[asks.count - 1] : asks.last
+        case .new: asks.last
+        }
         // Weather comes straight from Open-Meteo, without the Mac. Retry skips these instant
         // sources and asks the model.
         if reuseSources == nil, !forceSmart, !wantsDepth,
-           let question = history.last(where: { $0.role == .user })?.content,
+           let question = routed,
            let ask = Weather.ask(in: question) {
             activity = "Checking the forecast…"
             if let weather = await Weather.answer(ask), !Task.isCancelled {
@@ -403,7 +413,7 @@ final class ChatStore {
         }
         // One player's line from ESPN's box scores, with the game it was in.
         if reuseSources == nil, !forceSmart, !wantsDepth, RemoteConfig.current.espn != false,
-           let question = history.last(where: { $0.role == .user })?.content,
+           let question = routed,
            let ask = Sports.playerAsk(in: question) {
             activity = "Checking ESPN…"
             if let line = await Sports.playerAnswer(ask), !Task.isCancelled {
@@ -416,7 +426,7 @@ final class ChatStore {
         }
         // Scores come straight from ESPN (no Mac needed).
         if reuseSources == nil, !forceSmart, !wantsDepth, RemoteConfig.current.espn != false,
-           let question = history.last(where: { $0.role == .user })?.content,
+           let question = routed,
            let ask = Sports.ask(in: question) {
             activity = "Checking ESPN…"
             if let scores = await Sports.answer(ask), !Task.isCancelled {
@@ -429,8 +439,7 @@ final class ChatStore {
         }
         // Currency, dictionary, holidays, TV, music, Wikipedia: free sources, no Mac needed.
         if reuseSources == nil, !forceSmart, !wantsDepth,
-           history.last(where: { $0.role == .user })?.detailed != true,
-           let question = history.last(where: { $0.role == .user })?.content {
+           let question = routed {
             activity = "Looking it up…"
             if let instant = await Instant.answer(question), !Task.isCancelled {
                 setModel(instant.label, replyID: replyID, in: conversationID)
@@ -466,6 +475,7 @@ final class ChatStore {
                 var searchContext: String?
                 var sources = reuseSources?.results
                 var summary = reuseSources?.summary
+                var upcoming = false
                 // Reactions and questions about the last answer are answered from the chat.
                 let kind = Turns.kind(of: history)
                 let talking = kind == .reaction || kind == .aboutLast
@@ -476,6 +486,7 @@ final class ChatStore {
                         activity = "Searching the web…"
                         do {
                             let outcome = try await WebSearch.search(question: query, away: usingAway)
+                            upcoming = outcome.plan == .upcoming
                             sources = outcome.results
                             summary = outcome.summary
                             if sources?.isEmpty == true {
@@ -489,7 +500,7 @@ final class ChatStore {
                 }
                 if let sources, !sources.isEmpty {
                     searchContext = WebSearch.context(
-                        for: sources, summary: summary,
+                        for: sources, summary: summary, upcoming: upcoming,
                         detailed: history.last(where: { $0.role == .user })?.detailed == true
                     )
                     setSearch(note: nil, sources: sources, replyID: replyID, in: conversationID)

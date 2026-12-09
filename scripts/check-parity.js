@@ -15,7 +15,8 @@ const strings = (text, quote) => [...text.matchAll(new RegExp(`${quote}([^${quot
 function jsList(name) {
   const m = js.match(new RegExp(`const ${name} = \\[([\\s\\S]*?)\\];`));
   if (!m) throw new Error(`brain.js has no ${name}`);
-  return strings(m[1], "'");
+  // Read as JavaScript, so escaped apostrophes ('when\'s') come out right.
+  return Function(`"use strict"; return [${m[1]}];`)();
 }
 function swiftList(name) {
   const m = swiftTrust.match(new RegExp(`// parity:${name}\\n[^\\[]*\\[([\\s\\S]*?)\\]\\n`));
@@ -47,6 +48,14 @@ const swiftSearch = fs.readFileSync(path.join(root, 'Sources', 'Qwen', 'WebSearc
 for (const [jsName, swName] of [['ANSWER_STYLE', 'answerStyle'], ['ANSWER_LENGTH', 'answerLength']]) {
   compare(jsName, [js.match(new RegExp(`const ${jsName} = '(.*)';`))[1]], [swiftSearch.match(new RegExp(`static let ${swName} = "(.*)"`))[1]]);
 }
+// When a question is about: the time words, and the rule for "what's next" answers.
+const swiftTime = fs.readFileSync(path.join(root, 'Sources', 'Qwen', 'TimeIntent.swift'), 'utf8');
+for (const name of ['PAST_WORDS', 'NOW_WORDS', 'NEXT_WORDS']) {
+  const m = swiftTime.match(new RegExp(`// parity:${name}\\n[^\\[]*\\[([\\s\\S]*?)\\]\\n`));
+  if (!m) throw new Error(`TimeIntent.swift has no parity:${name}`);
+  compare(name, jsList(name), strings(m[1], '"'));
+}
+compare('UPCOMING_RULE', [js.match(/const UPCOMING_RULE = '(.*)';/)[1]], [swiftSearch.match(/static let upcomingRule = "(.*)"/)[1]]);
 // The check-before-answering instructions the fast model gets.
 compare('ASSESS_RULES', [js.match(/const ASSESS_RULES = '(.*)';/)[1]],
   [fs.readFileSync(path.join(root, 'Sources', 'Qwen', 'WebSearch.swift'), 'utf8').match(/static let assessRules = "(.*)"/)[1]]);
