@@ -11,6 +11,7 @@ struct ChatView: View {
     @Environment(ChatStore.self) private var store
     @State private var draft = ""
     @State private var detailed = false
+    @State private var research = false
     /// Changed after each send: a fresh text field can't hold on to the sent words, which the
     /// keyboard's autocorrect or dictation sometimes puts back after the box is cleared.
     @State private var fieldID = UUID()
@@ -91,6 +92,7 @@ struct ChatView: View {
                 draft: $draft,
                 dictation: dictation,
                 detailed: $detailed,
+                research: $research,
                 fieldID: fieldID,
                 isStreaming: isStreaming,
                 isBusy: store.streamingID != nil,
@@ -116,9 +118,10 @@ struct ChatView: View {
         if dictation.isRecording { dictation.stop() }
         let sent = draft
         let keepKeyboard = inputFocused
-        store.send(draft, detailed: detailed)
+        store.send(draft, detailed: detailed, research: research)
         draft = ""
         detailed = false
+        research = false
         fieldID = UUID()
         // The fresh field starts unfocused: give it the keyboard back if it had it.
         if keepKeyboard {
@@ -473,6 +476,8 @@ struct Composer: View {
     let dictation: Dictation
     /// On: the next question gets a full answer instead of a short one. Turns off after sending.
     @Binding var detailed: Bool
+    /// On: the next question is researched (several searches, whole articles, ~1-2 min).
+    @Binding var research: Bool
     let fieldID: UUID
     let isStreaming: Bool
     let isBusy: Bool
@@ -490,13 +495,14 @@ struct Composer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.space2) {
-            if detailed {
+            if detailed || research {
                 Button {
                     detailed = false
+                    research = false
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "text.justify.leading")
-                        Text("Detailed answer")
+                        Image(systemName: research ? "sparkle.magnifyingglass" : "text.justify.leading")
+                        Text(research ? "Deep research · 1-2 min" : "Detailed answer")
                         Image(systemName: "xmark")
                             .font(.system(size: 9, weight: .bold))
                     }
@@ -511,7 +517,7 @@ struct Composer: View {
                 .buttonStyle(PressStyle())
                 .padding(.horizontal, Theme.space4)
                 .padding(.top, Theme.space2)
-                .accessibilityLabel("Detailed answer on. Tap to turn off.")
+                .accessibilityLabel(research ? "Deep research on. Tap to turn off." : "Detailed answer on. Tap to turn off.")
                 .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
             if let error = dictation.error {
@@ -523,22 +529,31 @@ struct Composer: View {
             }
         HStack(alignment: .bottom, spacing: Theme.space1) {
             Button {
-                detailed.toggle()
+                // Off → Detailed → Deep research → off.
+                if research {
+                    research = false
+                } else if detailed {
+                    detailed = false
+                    research = true
+                } else {
+                    detailed = true
+                }
             } label: {
-                Image(systemName: detailed ? "text.justify.leading" : "text.alignleft")
-                    .font(.system(size: 17, weight: detailed ? .bold : .medium))
-                    .foregroundStyle(detailed ? AnyShapeStyle(.tint) : AnyShapeStyle(Theme.textMuted))
+                Image(systemName: research ? "sparkle.magnifyingglass" : detailed ? "text.justify.leading" : "text.alignleft")
+                    .font(.system(size: 17, weight: detailed || research ? .bold : .medium))
+                    .foregroundStyle(detailed || research ? AnyShapeStyle(.tint) : AnyShapeStyle(Theme.textMuted))
                     .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressStyle())
             .padding(.leading, Theme.space1)
             .padding(.bottom, Theme.space1)
-            .sensoryFeedback(.selection, trigger: detailed)
-            .accessibilityLabel(detailed ? "Detailed answer on" : "Detailed answer off")
+            .sensoryFeedback(.selection, trigger: detailed || research)
+            .accessibilityLabel(research ? "Deep research on" : detailed ? "Detailed answer on" : "Answer length: normal")
 
             TextField(
-                dictation.isRecording ? "Listening…" : detailed ? "Ask for a detailed answer" : "Ask Qwen",
+                dictation.isRecording ? "Listening…" : research ? "What should I research?"
+                    : detailed ? "Ask for a detailed answer" : "Ask Qwen",
                 text: $draft, axis: .vertical
             )
                 .id(fieldID)

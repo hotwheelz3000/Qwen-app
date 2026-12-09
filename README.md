@@ -20,7 +20,7 @@ An iPhone chat app for the local model running on my iMac with [llama-mc](https:
 - Update Mac now (Settings → Server): runs the Mac's updater right away through the helper and shows what changed.
 - The status line shows BRAIN when the Mac brain is answering.
 - Conversions and time zones answered instantly on the phone: "5 miles in km", "350F to C", "2 cups in ml", "what time is it in Tokyo", "3pm LA in London".
-- Detailed switch (left of the message box): the next question gets a full answer from the 9B instead of a short one.
+- Length button (left of the message box) cycles Off → Detailed (a full answer from the 9B) → Deep research (the Mac brain plans 4-5 searches, reads up to 5 whole articles and the 9B writes an organized answer; about 1-2 minutes).
 - Chats are named by the fast model after the first reply.
 - The Mac brain keeps the Mac from sleeping while it's plugged in (the screen can still turn off).
 - Mic button for dictation; speaker button under a reply reads it aloud.

@@ -10,6 +10,8 @@ struct ChatMessage: Identifiable, Codable, Hashable, Sendable {
     var role: Role
     /// The Detailed switch was on when this question was sent: answer in full, not briefly.
     var detailed: Bool?
+    /// Research mode: several searches, whole articles, a long organized answer (Mac brain).
+    var research: Bool?
     var content: String
     var isError = false
     /// Speed of a finished reply, shown under it.

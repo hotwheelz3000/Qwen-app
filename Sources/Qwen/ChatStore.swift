@@ -224,7 +224,7 @@ final class ChatStore {
     }
 
     /// Sends in the current chat, starting a new one if none is open.
-    func send(_ text: String, detailed: Bool = false) {
+    func send(_ text: String, detailed: Bool = false, research: Bool = false) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, streamingID == nil else { return }
 
@@ -244,8 +244,9 @@ final class ChatStore {
             conversations[index].title = String(trimmed.prefix(40))
         }
         // Plain math is answered exactly here, whatever the chat was about.
-        if detailed, let last = conversations[index].messages.indices.last {
+        if detailed || research, let last = conversations[index].messages.indices.last {
             conversations[index].messages[last].detailed = true
+            if research { conversations[index].messages[last].research = true }
         }
         // "remember …" / "forget …" / "what do you remember?" are handled on the phone.
         if let result = Memory.command(trimmed) {
@@ -256,7 +257,7 @@ final class ChatStore {
             save()
             return
         }
-        if !detailed, let result = Converter.answer(trimmed) {
+        if !detailed, !research, let result = Converter.answer(trimmed) {
             var reply = ChatMessage(role: .assistant, content: result)
             reply.model = "CONVERT"
             conversations[index].messages.append(reply)
@@ -384,9 +385,11 @@ final class ChatStore {
         var firstToken: Date?
         var pieces = 0
         var timings: LlamaClient.StreamChunk.Timings?
+        // Detailed and Research asks skip the instant sources and go to the full answer.
+        let wantsDepth = history.last(where: { $0.role == .user })?.detailed == true
         // Weather comes straight from Open-Meteo, without the Mac. Retry skips these instant
         // sources and asks the model.
-        if reuseSources == nil, !forceSmart,
+        if reuseSources == nil, !forceSmart, !wantsDepth,
            let question = history.last(where: { $0.role == .user })?.content,
            let ask = Weather.ask(in: question) {
             activity = "Checking the forecast…"
@@ -399,7 +402,7 @@ final class ChatStore {
             }
         }
         // One player's line from ESPN's box scores, with the game it was in.
-        if reuseSources == nil, !forceSmart, RemoteConfig.current.espn != false,
+        if reuseSources == nil, !forceSmart, !wantsDepth, RemoteConfig.current.espn != false,
            let question = history.last(where: { $0.role == .user })?.content,
            let ask = Sports.playerAsk(in: question) {
             activity = "Checking ESPN…"
@@ -412,7 +415,7 @@ final class ChatStore {
             }
         }
         // Scores come straight from ESPN (no Mac needed).
-        if reuseSources == nil, !forceSmart, RemoteConfig.current.espn != false,
+        if reuseSources == nil, !forceSmart, !wantsDepth, RemoteConfig.current.espn != false,
            let question = history.last(where: { $0.role == .user })?.content,
            let ask = Sports.ask(in: question) {
             activity = "Checking ESPN…"
@@ -425,7 +428,7 @@ final class ChatStore {
             }
         }
         // Currency, dictionary, holidays, TV, music, Wikipedia: free sources, no Mac needed.
-        if reuseSources == nil, !forceSmart,
+        if reuseSources == nil, !forceSmart, !wantsDepth,
            history.last(where: { $0.role == .user })?.detailed != true,
            let question = history.last(where: { $0.role == .user })?.content {
             activity = "Looking it up…"

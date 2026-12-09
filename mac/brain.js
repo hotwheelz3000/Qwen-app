@@ -17,7 +17,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-const VERSION = '13';
+const VERSION = '14';
 const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
 const SMART = 'http://127.0.0.1:8080';
 const FAST = 'http://127.0.0.1:8082';
@@ -597,6 +597,60 @@ function pickTier(messages, searched, pageText) {
   return 'fast';
 }
 
+// ---------- Deep research ----------
+//
+// For big questions (the app's Research mode): plan 4-5 searches, run them at once reading whole
+// pages, then the 9B writes an organized answer from up to 5 articles. About 1-2 minutes.
+async function planResearch(question) {
+  const today = dayString(new Date());
+  const system = `Today is ${today}. Plan web searches to research the user's question thoroughly. `
+    + 'Write 4 or 5 different short search queries (3 to 8 keywords each) that together cover it: the main facts, '
+    + 'the latest news, background, and different viewpoints if any. One per line, nothing else.';
+  const reply = await complete(system, question.slice(-800), 90);
+  const queries = (reply || '').split('\n')
+    .map((q) => q.replace(/^[\s\-*\d.)"']+|["'\s]+$/g, '')).filter((q) => q.length >= 3).slice(0, 5);
+  if (!queries.length) queries.push(question.replace(/\n+Follow-up:\s*/, ' '));
+  return queries;
+}
+
+async function research(question, keys, provider, city, progress) {
+  progress('Planning the research…');
+  const queries = await planResearch(question);
+  progress(`Searching ${queries.length} ways…`);
+  const found = await Promise.all(queries.map((q) =>
+    searchWithFallback(q, { news: false, site: null, page: true, deep: true }, keys, provider).catch(() => null)));
+  // Take turns across the searches so each angle is represented, then keep two per site.
+  const seen = new Set();
+  const merged = [];
+  for (let i = 0; i < 8; i += 1) {
+    for (const result of found) {
+      const item = result?.results?.[i];
+      if (item && !seen.has(item.url)) { seen.add(item.url); merged.push(item); }
+    }
+  }
+  const results = diversified(merged);
+  const summary = found.map((f) => f?.summary).find(Boolean) || null;
+  return { results, summary, queries };
+}
+
+function researchContext(results, summary) {
+  const lines = ['Research notes from several web searches (newer than your training data: trust them over memory):', ''];
+  if (summary) lines.push(`Overview: ${summary}`, '');
+  const withPages = results.filter((r) => (r.content || '').length > 400).slice(0, 5);
+  const rest = results.filter((r) => !withPages.includes(r)).slice(0, 6);
+  withPages.forEach((r, i) => {
+    let host = '';
+    try { host = new URL(r.url).host.replace(/^www\./, ''); } catch { /* none */ }
+    lines.push(`[Article ${i + 1}] ${r.title} (${host}${r.date ? `, ${r.date}` : ''})`, cleanPage(r.content, 1600), '');
+  });
+  rest.forEach((r) => lines.push(`- ${r.title}: ${String(r.snippet || '').slice(0, 300)}`));
+  lines.push('');
+  lines.push('Write a thorough, well-organized answer to the question below: start with a 2-3 sentence summary, then short headed sections with the important specifics (names, numbers, dates).');
+  lines.push('Say which outlet reported key facts in plain words ("the LA Times reported…"). Where sources disagree or something is unconfirmed, say so.');
+  lines.push('Never mention "research notes", "search results" or "articles provided". No citation markers.');
+  return lines.join('\n');
+}
+
 // ---------- What the brain did, for the 👎 button ----------
 //
 // The last 30 answers' traces (kind of message, plan, query, results, retry), keyed by the
@@ -756,7 +810,21 @@ async function chat(req, res) {
   let summary = options.reuse?.summary || null;
   let note = null;
   let searchedNow = false;
-  if (!sources && options.searchAuto !== false && question) {
+  const researching = options.research === true && !talk;
+  if (researching && !sources) {
+    const topic = searchQuestion(history, kind === 'follow_up' ? 'follow_up' : 'new') || asked;
+    try {
+      const found = await research(topic, keys, provider, city, (text) => meta({ activity: text }));
+      sources = found.results;
+      summary = found.summary;
+      trace.research = found.queries;
+      trace.results = sources.slice(0, 10).map((r) => r.url);
+      log(`[research] ${JSON.stringify(topic.slice(0, 120))} -> ${found.queries.length} searches, ${sources.length} results`);
+      if (!sources.length) note = 'No web results found.';
+    } catch (error) {
+      note = String(error.message || error);
+    }
+  } else if (!sources && options.searchAuto !== false && question) {
     meta({ activity: 'Thinking…' });
     if (await needsSearch(question, options.searchAlways !== false)) {
       meta({ activity: 'Searching the web…' });
@@ -782,20 +850,26 @@ async function chat(req, res) {
     if (found && found.length) {
       const last = messages.length - 1;
       if (messages[last].role === 'user') {
-        messages[last] = { role: 'user', content: `${context(found, foundSummary, detailed)}\n\nQuestion: ${messages[last].content}` };
+        const notes = researching ? researchContext(found, foundSummary) : context(found, foundSummary, detailed);
+        messages[last] = { role: 'user', content: `${notes}\n\nQuestion: ${messages[last].content}` };
       }
     }
     return messages;
   };
   const searched = Boolean(sources && sources.length);
-  if (searched) meta({ activity: 'Reading results…' });
+  if (searched) meta({ activity: researching ? `Reading ${Math.min(sources.length, 5)} articles…` : 'Reading results…' });
   const pageText = Boolean(sources && sources.some((s) => (s.content || '').length > 0));
-  let chosen = options.forceSmart || detailed ? 'smart' : searched ? plan.tier : pickTier(history, searched, pageText);
+  let chosen = options.forceSmart || detailed || researching ? 'smart' : searched ? plan.tier : pickTier(history, searched, pageText);
   if (chosen === 'fast' && !(await online(FAST))) chosen = 'smart';
   const base = chosen === 'fast' ? FAST : SMART;
   const shown = (list) => (list && list.length ? list.map(({ content, ...rest }) => rest) : null);
   const credit = (list) => {
-    const name = list && list.length ? sourceName(list[0].url) : null;
+    if (!list || !list.length) return '';
+    if (researching) {
+      const names = [...new Set(list.map((r) => sourceName(r.url)).filter(Boolean))].slice(0, 4);
+      return names.length ? `\n\n— from ${names.slice(0, -1).join(', ')}${names.length > 1 ? ' and ' : ''}${names[names.length - 1]}` : '';
+    }
+    const name = sourceName(list[0].url);
     return name && plan.type !== 'chat' ? `\n\n— per ${name}` : '';
   };
   trace.model = chosen;
@@ -804,7 +878,7 @@ async function chat(req, res) {
 
   const isClosed = () => closed;
   const first = await streamAnswer(res, base, build(sources, summary), {
-    gate: searchedNow, after: searched ? credit(sources) : '', isClosed,
+    gate: searchedNow && !researching, after: searched ? credit(sources) : '', isClosed,
   });
   if (first === 'dead-end' && !closed) {
     // Gave up: search once more another way (plain words, no news mode, thorough), then answer.

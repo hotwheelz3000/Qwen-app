@@ -1,1 +1,1 @@
-👎 under replies: saves what went wrong on your Mac and copies a report you can paste to Claude. More conversational even when your Mac's brain is off: reactions and questions about the last answer are answered from the chat. Tap Update Mac now for the brain side.
+Deep research: tap the lines icon next to the message box twice (Off → Detailed → Deep research). Qwen runs 4-5 searches, reads up to 5 whole articles and writes an organized answer in 1-2 minutes. Needs your Mac's brain: tap Update Mac now.
