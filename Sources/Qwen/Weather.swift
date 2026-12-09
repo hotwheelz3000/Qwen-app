@@ -120,7 +120,9 @@ enum Weather {
             title: "Open-Meteo forecast for \(spot.label)", url: "https://open-meteo.com", snippet: "", date: nil
         )
         var lines: [String] = []
-        if ask.days == [0], let now = forecast.current, let temp = now.temperature_2m {
+        // "Now" only when today was asked for, not for a "tomorrow" that has already begun (after midnight).
+        if ask.days == [0], ask.label == "Today" || ask.label == "Tonight",
+           let now = forecast.current, let temp = now.temperature_2m {
             var line = "Now: \(describe(now.weather_code)), \(Int(temp.rounded()))°"
             if let feels = now.apparent_temperature, abs(feels - temp) >= 3 { line += " (feels like \(Int(feels.rounded()))°)" }
             if let wind = now.wind_speed_10m, wind >= 12 { line += ", wind \(Int(wind.rounded())) mph" }
@@ -133,7 +135,7 @@ enum Weather {
             let sky = describe(daily.weather_code?[safe: day].flatMap { $0 })
             let details = [sky, high, low, rain].compactMap { $0 }.joined(separator: ", ")
             if ask.days.count > 1 || ask.label != "Today" && ask.label != "Tonight" {
-                lines.append("- **\(dayName(dates[day], offset: day))**: \(details)")
+                lines.append("- **\(dayName(dates[day], offset: day))**: \(details).")
             } else {
                 lines.append("Today: \(details).")
             }
@@ -150,7 +152,8 @@ enum Weather {
             if day == 0, let aqi = await airQuality(spot) {
                 extras.append("Air quality \(aqi) (\(aqiWord(aqi)))")
             }
-            if !extras.isEmpty { lines.append(extras.joined(separator: " · ") + ".") }
+            // Its own paragraph, not run into the forecast line above.
+            if !extras.isEmpty { lines.append("\n" + extras.joined(separator: " · ") + ".") }
         }
         let title = "**\(spot.label) · \(ask.label)**"
         return Answer(text: title + "\n\n" + lines.joined(separator: "\n"), source: link)
@@ -248,8 +251,10 @@ enum Weather {
     }
 
     private static func dayName(_ iso: String, offset: Int) -> String {
-        if offset == 0 { return "Today" }
-        if offset == 1 { return "Tomorrow" }
+        // After midnight "today" and "tomorrow" are ambiguous: name the day instead.
+        let late = Calendar.current.component(.hour, from: Date()) < 5
+        if offset == 0, !late { return "Today" }
+        if offset == 1, !late { return "Tomorrow" }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"

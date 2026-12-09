@@ -21,6 +21,8 @@ struct TimeIntent: Equatable, Sendable {
     let days: [Int]
     /// "Today", "Last night", "Tomorrow", "Friday", "This weekend"…
     let label: String
+    /// A day was said ("tomorrow", "Friday"), not just today by default.
+    var named = false
 
     var offset: Int { days.first ?? 0 }
 
@@ -43,7 +45,37 @@ struct TimeIntent: Equatable, Sendable {
                     options: .regularExpression) != nil
     }
 
+    /// A follow-up joined to the question before it ("weather tomorrow\nwhat about the next day?"):
+    /// the latest line wins when it names its own day; "the next day" / "the day after" moves one
+    /// day past the earlier question's day; otherwise the earlier day carries over.
     static func read(_ question: String, now: Date = Date(), calendar: Calendar = .current) -> TimeIntent {
+        if let cut = question.lastIndex(of: "\n") {
+            let before = read(String(question[..<cut]), now: now, calendar: calendar)
+            let latestText = String(question[question.index(after: cut)...])
+            let latest = read(latestText, now: now, calendar: calendar)
+            let lower = latestText.lowercased()
+            if !latest.named, ["next day", "day after", "following day", "the day after that"].contains(where: { lower.contains($0) }) {
+                let day = (before.days.last ?? before.offset) + 1
+                return TimeIntent(mode: before.mode == .past ? .day : before.mode, days: [day],
+                                  label: dayLabel(day, now: now, calendar: calendar), named: true)
+            }
+            if latest.named { return latest }
+            return TimeIntent(mode: latest.mode == .day ? before.mode : latest.mode, days: before.days,
+                              label: before.label, named: before.named)
+        }
+        return readLine(question, now: now, calendar: calendar)
+    }
+
+    /// "Tomorrow" for 1, else the weekday ("Thursday").
+    static func dayLabel(_ offset: Int, now: Date, calendar: Calendar) -> String {
+        let early = calendar.component(.hour, from: now) < 5
+        if offset == (early ? 0 : 1) { return "Tomorrow" }
+        if offset == (early ? -1 : 0) { return "Today" }
+        let day = calendar.date(byAdding: .day, value: offset, to: now) ?? now
+        return day.formatted(.dateTime.weekday(.wide))
+    }
+
+    private static func readLine(_ question: String, now: Date, calendar: Calendar) -> TimeIntent {
         let lower = question.lowercased().replacingOccurrences(of: "’", with: "'")
         let early = calendar.component(.hour, from: now) < 5
         let todayOffset = early ? -1 : 0
@@ -52,7 +84,10 @@ struct TimeIntent: Equatable, Sendable {
         // A named day decides the date whatever the mode.
         var days: [Int]?
         var label: String?
-        if has("last night", in: lower) {
+        if lower.contains("day after tomorrow") {
+            let day = early ? 1 : 2
+            days = [day]; label = dayLabel(day, now: now, calendar: calendar)
+        } else if has("last night", in: lower) {
             days = [-1]; label = "Last night"
         } else if has("yesterday", in: lower) {
             days = [-1]; label = "Yesterday"
@@ -89,7 +124,8 @@ struct TimeIntent: Equatable, Sendable {
         }
         // No day named: today (or, late at night, the evening that just ended). "Who won" with no
         // day looks at today first; sports falls back a day when nothing has finished today.
-        return TimeIntent(mode: mode, days: days ?? [todayOffset], label: label ?? (early ? "Last night" : "Today"))
+        return TimeIntent(mode: mode, days: days ?? [todayOffset], label: label ?? (early ? "Last night" : "Today"),
+                          named: days != nil)
     }
 
     /// The first day as a date.

@@ -336,10 +336,10 @@ enum Sports {
 
     private static func slateAnswer(_ league: League) async -> Answer? {
         guard let slate = await nextSlate(league) else { return nil }
-        let calendar = Calendar.current
-        let day = calendar.isDateInToday(slate.day) ? "Today"
-            : calendar.isDateInTomorrow(slate.day) ? "Tomorrow"
-            : slate.day.formatted(.dateTime.weekday(.wide))
+        // Same day words as the rest of the app (after midnight, "tomorrow" is the day under way).
+        let offset = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: Date()),
+                                                     to: Calendar.current.startOfDay(for: slate.day)).day ?? 0
+        let day = TimeIntent.dayLabel(offset, now: Date(), calendar: .current)
         let date = slate.day.formatted(.dateTime.month(.abbreviated).day())
         let link = "https://www.espn.com/\(league.site)/schedule"
         return Answer(text: "**Next \(league.label) games · \(day), \(date)**\n\n" + slate.lines.joined(separator: "\n"),
@@ -666,10 +666,21 @@ enum Sports {
 }
 
 private extension ISO8601DateFormatter {
-    /// ESPN dates like "2026-12-12T22:00Z" (no seconds).
-    static var espn: ISO8601DateFormatter {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withFullDate, .withTime, .withColonSeparatorInTime, .withTimeZone]
-        return formatter
+    /// ESPN dates like "2026-12-12T22:00Z" (no seconds) or with seconds, in UTC.
+    /// (Not a true ISO8601DateFormatter: that one needs seconds and failed on ESPN's dates, which
+    /// left start times in ESPN's Eastern time.)
+    static var espn: ESPNDates { ESPNDates() }
+}
+
+struct ESPNDates {
+    func date(from stamp: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        for format in ["yyyy-MM-dd'T'HH:mmXXXXX", "yyyy-MM-dd'T'HH:mm:ssXXXXX", "yyyy-MM-dd'T'HH:mm:ss.SSSXXXXX"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: stamp) { return date }
+        }
+        return nil
     }
 }
