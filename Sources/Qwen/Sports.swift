@@ -2,7 +2,8 @@ import Foundation
 
 /// Scores straight from ESPN's public scoreboard feed (the one the ESPN app reads): every game for a
 /// day, exact, in about a second, with no model involved. Used for "last night's NBA scores",
-/// "Knicks score", "did the Lakers win". If the feed fails, the question goes to web search instead.
+/// "Knicks score", "did the Lakers win". The engine reads the question (league, team, day, next
+/// game); this only fetches. If the feed fails, the question goes to web search instead.
 enum Sports {
     struct League: Sendable {
         let path: String      // e.g. "basketball/nba"
@@ -10,86 +11,9 @@ enum Sports {
         let label: String     // e.g. "NBA"
     }
 
-    static let leagues: [String: League] = [
-        "nba": League(path: "basketball/nba", site: "nba", label: "NBA"),
-        "wnba": League(path: "basketball/wnba", site: "wnba", label: "WNBA"),
-        "nfl": League(path: "football/nfl", site: "nfl", label: "NFL"),
-        "mlb": League(path: "baseball/mlb", site: "mlb", label: "MLB"),
-        "nhl": League(path: "hockey/nhl", site: "nhl", label: "NHL"),
-        "cfb": League(path: "football/college-football", site: "college-football", label: "College football"),
-        "cbb": League(path: "basketball/mens-college-basketball", site: "mens-college-basketball", label: "College basketball"),
-        "wcbb": League(path: "basketball/womens-college-basketball", site: "womens-college-basketball", label: "Women's college basketball"),
-        "epl": League(path: "soccer/eng.1", site: "soccer", label: "Premier League"),
-        "mls": League(path: "soccer/usa.1", site: "soccer", label: "MLS"),
-        "ucl": League(path: "soccer/uefa.champions", site: "soccer", label: "Champions League"),
-        "laliga": League(path: "soccer/esp.1", site: "soccer", label: "La Liga"),
-        "seriea": League(path: "soccer/ita.1", site: "soccer", label: "Serie A"),
-        "bundesliga": League(path: "soccer/ger.1", site: "soccer", label: "Bundesliga"),
-        "ligue1": League(path: "soccer/fra.1", site: "soccer", label: "Ligue 1"),
-        "ligamx": League(path: "soccer/mex.1", site: "soccer", label: "Liga MX"),
-        "f1": League(path: "racing/f1", site: "f1", label: "Formula 1"),
-        "ufc": League(path: "mma/ufc", site: "mma", label: "UFC"),
-    ]
-
-    /// Words that name a league.
-    private static let leagueWords: [(String, String)] = [
-        ("premier league", "epl"), ("epl", "epl"), ("mls", "mls"), ("champions league", "ucl"), ("ucl", "ucl"),
-        ("la liga", "laliga"), ("serie a", "seriea"), ("bundesliga", "bundesliga"), ("ligue 1", "ligue1"),
-        ("liga mx", "ligamx"), ("soccer", "epl"), ("formula 1", "f1"), ("formula one", "f1"), ("f1", "f1"),
-        ("grand prix", "f1"), ("ufc", "ufc"), ("mma", "ufc"),
-        ("women's college basketball", "wcbb"), ("womens college basketball", "wcbb"),
-        ("wnba", "wnba"), ("nba", "nba"), ("nfl", "nfl"), ("mlb", "mlb"), ("baseball", "mlb"),
-        ("nhl", "nhl"), ("hockey", "nhl"), ("college football", "cfb"), ("ncaaf", "cfb"),
-        ("college basketball", "cbb"), ("ncaab", "cbb"), ("march madness", "cbb"),
-        ("basketball", "nba"), ("football", "nfl"),
-    ]
-
-    /// Team nicknames that settle the league on their own.
-    private static let teams: [String: String] = {
-        var map: [String: String] = [:]
-        for name in [
-            "hawks", "celtics", "nets", "hornets", "bulls", "cavaliers", "cavs", "mavericks", "mavs", "nuggets",
-            "pistons", "warriors", "rockets", "pacers", "clippers", "lakers", "grizzlies", "heat", "bucks",
-            "timberwolves", "wolves", "pelicans", "knicks", "thunder", "magic", "76ers", "sixers", "suns",
-            "trail blazers", "blazers", "kings", "spurs", "raptors", "jazz", "wizards",
-        ] { map[name] = "nba" }
-        for name in [
-            "cardinals", "falcons", "ravens", "bills", "panthers", "bears", "bengals", "browns", "cowboys",
-            "broncos", "lions", "packers", "texans", "colts", "jaguars", "chiefs", "raiders", "chargers", "rams",
-            "dolphins", "vikings", "patriots", "saints", "giants", "jets", "eagles", "steelers", "49ers",
-            "niners", "seahawks", "buccaneers", "bucs", "titans", "commanders",
-        ] { map[name] = map[name] ?? "nfl" }
-        let clubs: [(String, [String])] = [
-            ("epl", ["arsenal", "chelsea", "liverpool", "man city", "manchester city", "man united", "man utd",
-                     "manchester united", "tottenham", "newcastle", "aston villa", "everton", "west ham", "brighton",
-                     "fulham", "brentford", "crystal palace", "wolverhampton", "nottingham forest", "bournemouth"]),
-            ("mls", ["lafc", "la galaxy", "galaxy", "inter miami", "seattle sounders", "sounders", "atlanta united",
-                     "nycfc", "red bulls", "columbus crew", "fc cincinnati"]),
-            ("laliga", ["real madrid", "barcelona", "barca", "atletico madrid", "sevilla", "real sociedad", "villarreal"]),
-            ("seriea", ["juventus", "inter milan", "ac milan", "napoli", "roma", "lazio", "atalanta"]),
-            ("bundesliga", ["bayern", "bayern munich", "dortmund", "leverkusen"]),
-            ("ligue1", ["psg", "paris saint-germain", "marseille", "lyon", "monaco"]),
-        ]
-        for (league, names) in clubs {
-            for name in names { map[name] = map[name] ?? league }
-        }
-        return map
-    }()
-
-    /// Words that ask for a result.
-    private static let scoreWords = [
-        "score", "scores", "game", "games", "result", "results", "won", "win", "lose", "lost", "beat",
-        "final", "scoreboard", "match", "matches", "fixtures", "race", "results", "qualifying", "fight",
-        "fights", "winner", "scorer", "scorers", "leaders", "leader", "stats", "points", "rebounds",
-        "assists", "performers", "scored", "play", "plays", "playing", "schedule", "kickoff", "tipoff",
-    ]
-
-    /// Words that ask for players' numbers, not just the score.
-    private static let statWords: [(String, String)] = [
-        ("rebound", "rebounds"), ("assist", "assists"), ("scorer", "points"), ("scored", "points"),
-        ("points", "points"), ("leader", "points"), ("leading", "points"), ("stats", "points"),
-        ("performer", "points"), ("best player", "points"), ("dropped", "points"),
-    ]
+    private static func day(_ offset: Int) -> Date {
+        Calendar.current.date(byAdding: .day, value: offset, to: Date()) ?? Date()
+    }
 
     struct Ask: Sendable {
         let league: League
@@ -105,35 +29,18 @@ enum Sports {
         var dayNamed = false
         /// Asks for results ("who won", "score"), not the schedule.
         var results = false
-    }
 
-    /// nil unless the question asks for a score in a league (or about a team) this covers.
-    static func ask(in question: String) -> Ask? {
-        let lower = question.lowercased().replacingOccurrences(of: "’", with: "'")
-        let words = Set(lower.split { !$0.isLetter && !$0.isNumber }.map(String.init))
-        guard scoreWords.contains(where: { words.contains($0) }) else { return nil }
-        // Anything that needs reading or opinion (odds, predictions, analysis) goes to the web.
-        // So do questions about playing a sport yourself ("where can I play soccer near me").
-        for skip in ["predict", "odds", "spread", "bet", "why", "analysis", "injur", "trade", "draft", "how to play",
-                     "near me", "where can i", "rules of", "learn to", "video game", "2k", "fantasy"] where lower.contains(skip) {
-            return nil
+        /// From the engine's reading of the question (Engine.Reading.SportsPlan).
+        init(_ plan: Engine.Reading.SportsPlan) {
+            league = League(path: plan.path, site: plan.site, label: plan.leagueLabel)
+            date = Sports.day(plan.offset)
+            team = plan.team
+            stat = plan.stat
+            dayLabel = plan.dayLabel
+            next = plan.next
+            dayNamed = plan.dayNamed
+            results = plan.results
         }
-        var key = leagueWords.first { lower.contains($0.0) }?.1
-        let team = teams.keys.sorted { $0.count > $1.count }.first { name in
-            lower.range(of: #"\b\#(name)\b"#, options: .regularExpression) != nil
-        }
-        if key == nil, let team { key = teams[team] }
-        guard let key, let league = leagues[key] else { return nil }
-
-        // When: one reading of time words for the whole app (TimeIntent).
-        let intent = TimeIntent.read(question)
-        let stat = statWords.first { lower.contains($0.0) }?.1
-        var ask = Ask(league: league, date: intent.date(), team: team, stat: stat, dayLabel: intent.label)
-        ask.next = intent.mode == .next
-        ask.results = intent.mode == .past || ["score", "won", "win", "beat", "final", "result"].contains { lower.contains($0) }
-        ask.dayNamed = !["Today", "Last night"].contains(intent.label) || lower.contains("last night") || lower.contains("tonight")
-            || lower.contains("today")
-        return ask
     }
 
     struct Answer: Sendable {
@@ -149,48 +56,14 @@ enum Sports {
         let date: Date
         /// The day was said ("last night", "yesterday"): don't look at another day.
         let dateGiven: Bool
-    }
 
-    static func playerAsk(in question: String) -> PlayerAsk? {
-        let lower = question.lowercased().replacingOccurrences(of: "’", with: "'")
-            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "?.!")))
-        let patterns = [
-            #"how many (?:points|rebounds|assists|threes|3s|3 pointers|boards|dimes) did (.+?) (?:score|have|get|grab|drop|make|put up|finish with)"#,
-            #"how (?:did|is) (.+?) (?:do|play|doing|playing)\b"#,
-            #"what did (.+?) (?:score|finish with|put up|have)"#,
-            #"^(.+?)(?:'s)? (?:stats|stat line|box score|points)\b"#,
-        ]
-        var name: String?
-        for pattern in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern),
-                  let match = regex.firstMatch(in: lower, range: NSRange(lower.startIndex..., in: lower)),
-                  let range = Range(match.range(at: 1), in: lower)
-            else { continue }
-            name = String(lower[range])
-            break
+        /// From the engine's reading of the question (Engine.Reading.PlayerPlan).
+        init(_ plan: Engine.Reading.PlayerPlan) {
+            name = plan.name
+            league = League(path: plan.path, site: plan.site, label: plan.leagueLabel)
+            date = Sports.day(plan.offset)
+            dateGiven = plan.dateGiven
         }
-        guard var name else { return nil }
-        for word in ["tonight", "last night", "yesterday", "today", "in the game", "against the .*", "vs .*",
-                     "this season", "so far"] {
-            name = name.replacingOccurrences(of: #"\s*\b"# + word + #"$"#, with: "", options: .regularExpression)
-        }
-        name = name.trimmingCharacters(in: .whitespaces)
-        // A team ("how did the Knicks do") goes to the scoreboard instead.
-        let bare = name.replacingOccurrences(of: #"^the "#, with: "", options: .regularExpression)
-        guard name.count >= 3, name.split(separator: " ").count <= 4, teams[bare] == nil, !bare.hasPrefix("the "),
-              !["he", "she", "they", "it", "you", "i", "we"].contains(bare)
-        else { return nil }
-        // Basketball box scores only (NBA unless another league is named).
-        if ["nfl", "football", "mlb", "baseball", "nhl", "hockey", "soccer"].contains(where: { lower.contains($0) }) {
-            return nil
-        }
-        let key = lower.contains("wnba") ? "wnba" : lower.contains("college") ? "cbb" : "nba"
-        guard let league = leagues[key] else { return nil }
-
-        let intent = TimeIntent.read(question)
-        let date = intent.date()
-        let given = ["last night", "yesterday", "tonight", "today"].contains { lower.contains($0) }
-        return PlayerAsk(name: bare, league: league, date: date, dateGiven: given)
     }
 
     static func playerAnswer(_ ask: PlayerAsk) async -> Answer? {
@@ -339,7 +212,7 @@ enum Sports {
         // Same day words as the rest of the app (after midnight, "tomorrow" is the day under way).
         let offset = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: Date()),
                                                      to: Calendar.current.startOfDay(for: slate.day)).day ?? 0
-        let day = TimeIntent.dayLabel(offset, now: Date(), calendar: .current)
+        let day = offset == 0 ? "Today" : offset == 1 ? "Tomorrow" : slate.day.formatted(.dateTime.weekday(.wide))
         let date = slate.day.formatted(.dateTime.month(.abbreviated).day())
         let link = "https://www.espn.com/\(league.site)/schedule"
         return Answer(text: "**Next \(league.label) games · \(day), \(date)**\n\n" + slate.lines.joined(separator: "\n"),

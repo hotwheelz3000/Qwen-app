@@ -10,7 +10,9 @@ trap 'rm -rf "$TMP"' EXIT
 
 echo "$(date) checking for updates"
 # file  agent to restart when it changes
-for pair in "brain.js:com.hotwheelz3000.qwen-brain" "control.js:com.hotwheelz3000.qwen-control" \
+# (engine.js first: the brain restarted for it, or for brain.js, must find the new engine in place.)
+for pair in "engine.js:com.hotwheelz3000.qwen-brain" "brain.js:com.hotwheelz3000.qwen-brain" \
+            "control.js:com.hotwheelz3000.qwen-control" \
             "start-fast.sh:com.hotwheelz3000.qwen-fast" "start-server.sh:com.hotwheelz3000.qwen-server" \
             "update.sh:"; do
     file=${pair%%:*}

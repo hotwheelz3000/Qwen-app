@@ -55,7 +55,10 @@ final class ChatStore {
 
     init() {
         load()
-        Task { await RemoteConfig.refresh() }
+        Task {
+            await RemoteConfig.refresh()
+            await Engine.refresh()
+        }
     }
 
     var sorted: [Conversation] {
@@ -328,6 +331,7 @@ final class ChatStore {
             }
             Task {
                 await RemoteConfig.refresh()
+                await Engine.refresh()
                 await refreshStatus()
             }
         } else if streamingID != nil {
@@ -385,68 +389,12 @@ final class ChatStore {
         var firstToken: Date?
         var pieces = 0
         var timings: LlamaClient.StreamChunk.Timings?
-        // Detailed and Research asks skip the instant sources and go to the full answer.
-        let wantsDepth = history.last(where: { $0.role == .user })?.detailed == true
-        // What the instant sources (weather, ESPN, holidays…) look at. A reaction or a question
-        // about the last answer ("that's it", "why?") is answered from the chat, never looked up.
-        // The latest message wins; only when it matches no source by itself does a follow-up
-        // ("what about tomorrow?") carry the topic of the question before it, and only to the
-        // source that question went to.
-        let asks = history.filter { $0.role == .user }.map(\.content)
-        let turn = Turns.kind(of: history)
-        let latest: String? = turn == .reaction || turn == .aboutLast ? nil : asks.last
-        var weatherAsk = latest.flatMap { Weather.ask(in: $0) }
-        var playerAsk = latest.flatMap { Sports.playerAsk(in: $0) }
-        var sportsAsk = latest.flatMap { Sports.ask(in: $0) }
-        if weatherAsk == nil, playerAsk == nil, sportsAsk == nil, turn == .followUp, asks.count >= 2 {
-            let before = asks[asks.count - 2]
-            let joined = before + "\n" + asks[asks.count - 1]
-            if Weather.ask(in: before) != nil {
-                weatherAsk = Weather.ask(in: joined)
-            } else if Sports.playerAsk(in: before) != nil {
-                playerAsk = Sports.playerAsk(in: joined)
-            } else if Sports.ask(in: before) != nil {
-                sportsAsk = Sports.ask(in: joined)
-            }
-        }
-        // Weather comes straight from Open-Meteo, without the Mac. Retry skips these instant
-        // sources and asks the model.
-        if reuseSources == nil, !forceSmart, !wantsDepth, let ask = weatherAsk {
-            activity = "Checking the forecast…"
-            if let weather = await Weather.answer(ask), !Task.isCancelled {
-                setModel("WEATHER", replyID: replyID, in: conversationID)
-                setSearch(note: nil, sources: [weather.source], replyID: replyID, in: conversationID)
-                append(weather.text, to: replyID, in: conversationID)
-                finish(replyID: replyID, in: conversationID)
-                return
-            }
-        }
-        // One player's line from ESPN's box scores, with the game it was in.
-        if reuseSources == nil, !forceSmart, !wantsDepth, RemoteConfig.current.espn != false, let ask = playerAsk {
-            activity = "Checking ESPN…"
-            if let line = await Sports.playerAnswer(ask), !Task.isCancelled {
-                setModel("ESPN", replyID: replyID, in: conversationID)
-                setSearch(note: nil, sources: [line.source], replyID: replyID, in: conversationID)
-                append(line.text, to: replyID, in: conversationID)
-                finish(replyID: replyID, in: conversationID)
-                return
-            }
-        }
-        // Scores come straight from ESPN (no Mac needed).
-        if reuseSources == nil, !forceSmart, !wantsDepth, RemoteConfig.current.espn != false, let ask = sportsAsk {
-            activity = "Checking ESPN…"
-            if let scores = await Sports.answer(ask), !Task.isCancelled {
-                setModel("ESPN", replyID: replyID, in: conversationID)
-                setSearch(note: nil, sources: [scores.source], replyID: replyID, in: conversationID)
-                append(scores.text, to: replyID, in: conversationID)
-                finish(replyID: replyID, in: conversationID)
-                return
-            }
-        }
-        // Currency, dictionary, holidays, TV, music, Wikipedia: free sources, no Mac needed.
-        if reuseSources == nil, !forceSmart, !wantsDepth, let question = latest {
-            activity = "Looking it up…"
-            if let instant = await Instant.answer(question), !Task.isCancelled {
+        // The engine reads the message once: what kind it is (a reaction is answered from the chat),
+        // which source answers it, and what to search. Retry and the smart redo skip the instant
+        // sources and ask the model again.
+        let reading = Engine.shared.understand(history: history, retry: reuseSources != nil || forceSmart)
+        if reuseSources == nil, !forceSmart, let reading {
+            if let instant = await instantAnswer(for: reading), !Task.isCancelled {
                 setModel(instant.label, replyID: replyID, in: conversationID)
                 setSearch(note: nil, sources: [instant.source], replyID: replyID, in: conversationID)
                 append(instant.text, to: replyID, in: conversationID)
@@ -477,36 +425,30 @@ final class ChatStore {
                     history: history, away: usingAway, forceSmart: forceSmart, reuse: reuseSources
                 )
             } else {
-                var searchContext: String?
+                // The Mac brain is off: the app runs the engine's search and prompt itself.
+                let asked = history.last(where: { $0.role == .user })
+                let detailed = asked?.detailed == true
+                let research = asked?.research == true && reading?.talk != true
                 var sources = reuseSources?.results
                 var summary = reuseSources?.summary
-                var upcoming = false
-                // Reactions and questions about the last answer are answered from the chat.
-                let kind = Turns.kind(of: history)
-                let talking = kind == .reaction || kind == .aboutLast
-                if sources == nil, WebSearch.autoEnabled, !talking,
-                   let query = SearchDecision.searchQuestion(from: history, kind: kind) {
-                    activity = "Thinking…"
-                    if await SearchDecision.needsSearch(query, away: usingAway) {
-                        activity = "Searching the web…"
-                        do {
-                            let outcome = try await WebSearch.search(question: query, away: usingAway)
-                            upcoming = outcome.plan == .upcoming
-                            sources = outcome.results
-                            summary = outcome.summary
-                            if sources?.isEmpty == true {
-                                setSearch(note: "No web results found.", sources: nil, replyID: replyID, in: conversationID)
-                            }
-                        } catch {
-                            setSearch(note: error.localizedDescription, sources: nil, replyID: replyID, in: conversationID)
-                        }
+                var plan = reuseSources?.plan ?? reading?.search?.plan.type ?? "fact"
+                if sources == nil, let search = reading?.search, search.needed || research {
+                    activity = "Searching the web…"
+                    let outcome = await WebSearch.run(question: search.question, research: research, away: usingAway) { [weak self] text in
+                        self?.activity = text
                     }
                     try Task.checkCancellation()
+                    sources = outcome.results
+                    summary = outcome.summary
+                    plan = outcome.plan
+                    if outcome.results.isEmpty {
+                        setSearch(note: outcome.error ?? "No web results found.", sources: nil, replyID: replyID, in: conversationID)
+                    }
                 }
+                var searchContext: String?
                 if let sources, !sources.isEmpty {
-                    searchContext = WebSearch.context(
-                        for: sources, summary: summary, upcoming: upcoming,
-                        detailed: history.last(where: { $0.role == .user })?.detailed == true
+                    searchContext = Engine.shared.searchContext(
+                        results: sources, summary: summary, detailed: detailed, plan: plan, research: research
                     )
                     setSearch(note: nil, sources: sources, replyID: replyID, in: conversationID)
                     setSummary(summary, replyID: replyID, in: conversationID)
@@ -514,15 +456,17 @@ final class ChatStore {
                 } else {
                     activity = nil
                 }
-                // Fast 4B for short, simple messages; smart 9B for the rest (and whenever the 4B is down).
+                // Fast 4B for lookups and short things, smart 9B for the rest (and whenever the 4B is down).
                 let pageText = sources?.contains { $0.content?.isEmpty == false } ?? false
-                var tier = forceSmart
-                    ? ModelTier.smart
-                    : ModelRouter.tier(for: history, searched: searchContext != nil, pageText: pageText)
+                var tier = Engine.shared.pickTier(
+                    history: history, searched: searchContext != nil, pageText: pageText,
+                    plan: searchContext != nil ? plan : nil, detailed: detailed, research: research, forceSmart: forceSmart
+                )
                 if tier == .fast && !fastOnline { tier = .smart }
                 setModel(Self.label(for: tier == .fast ? fastModelID : modelID), replyID: replyID, in: conversationID)
                 request = try LlamaClient.chatRequest(
-                    history: history, away: usingAway, tier: tier, searchContext: searchContext
+                    history: history, away: usingAway, tier: tier, turn: reading?.turn ?? "new",
+                    searchContext: searchContext
                 )
             }
             let (bytes, response) = try await URLSession.shared.bytes(for: request)
@@ -568,6 +512,44 @@ final class ChatStore {
             handle(error, replyID: replyID, in: conversationID)
         }
         finish(replyID: replyID, in: conversationID)
+    }
+
+    private struct InstantReply {
+        let text: String
+        let source: SearchResult
+        let label: String
+    }
+
+    /// Weather, ESPN, and the app's other free sources (currency, dictionary, holidays, TV, music,
+    /// Wikipedia), in the order the engine's reading points to. nil: none of them answered.
+    private func instantAnswer(for reading: Engine.Reading) async -> InstantReply? {
+        if let plan = reading.weather {
+            activity = "Checking the forecast…"
+            if let weather = await Weather.answer(Weather.Ask(plan)) {
+                return InstantReply(text: weather.text, source: weather.source, label: "WEATHER")
+            }
+        }
+        if RemoteConfig.current.espn != false {
+            if let plan = reading.player {
+                activity = "Checking ESPN…"
+                if let line = await Sports.playerAnswer(Sports.PlayerAsk(plan)) {
+                    return InstantReply(text: line.text, source: line.source, label: "ESPN")
+                }
+            }
+            if let plan = reading.sports {
+                activity = "Checking ESPN…"
+                if let scores = await Sports.answer(Sports.Ask(plan)) {
+                    return InstantReply(text: scores.text, source: scores.source, label: "ESPN")
+                }
+            }
+        }
+        if reading.instant, !reading.talk {
+            activity = "Looking it up…"
+            if let instant = await Instant.answer(reading.latest) {
+                return InstantReply(text: instant.text, source: instant.source, label: instant.label)
+            }
+        }
+        return nil
     }
 
     /// After the first reply, the fast model names the chat in a few words, unless it was renamed.

@@ -154,6 +154,11 @@ enum LlamaClient {
             let detailed: Bool
             let research: Bool
             let city: String
+            /// The phone's time zone (minutes east of UTC), so "tonight" means the same on the Mac.
+            let tz: Int
+            let config: Engine.Config
+            let lines: [String]
+            let rules: [String]
             let systemPrompt: String
             let reuse: Reuse?
         }
@@ -184,6 +189,8 @@ enum LlamaClient {
                 detailed: history.last(where: { $0.role == .user })?.detailed == true,
                 research: history.last(where: { $0.role == .user })?.research == true,
                 city: Memory.city,
+                tz: Engine.tz, config: .current,
+                lines: RemoteConfig.current.systemLines ?? [], rules: RemoteConfig.current.answerRules ?? [],
                 systemPrompt: [Memory.promptLine, ServerSettings.systemPrompt]
                     .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n"),
                 reuse: reuse.map { Reuse(sources: $0.results, summary: $0.summary) }
@@ -234,38 +241,18 @@ enum LlamaClient {
         }
     }
 
-    /// A streaming chat request with the system prompt (if any) in front of the history.
+    /// A streaming chat request: the engine's instructions (today's date, the answer style, the
+    /// turn, Memory and your own instructions), then the history, with any search results in
+    /// front of the latest question.
     static func chatRequest(
-        history: [ChatMessage], away: Bool, tier: ModelTier = .smart, searchContext: String? = nil
+        history: [ChatMessage], away: Bool, tier: ModelTier = .smart, turn: String = "new", searchContext: String? = nil
     ) throws -> URLRequest {
         guard let url = ServerSettings.endpoint("/v1/chat/completions", away: away, tier: tier) else {
             throw LlamaError.noServer
         }
-        // Today's date always goes first, so the model doesn't assume it's still its training year.
-        let today = Date().formatted(date: .complete, time: .omitted)
-        var system = [
-            "Today's date is \(today).",
-            WebSearch.answerStyle,
-            "Use a list only for several items (games, steps, ingredients); otherwise write normal sentences.",
-            "Remember the conversation: when the user reacts to or asks about something you said, reply to that, like a person would.",
-            "This app searches the web for you when a question needs it. Never say you can't browse or access the internet. If you don't know something, say so in one sentence.",
-            "Never mention \"search results\", \"provided results\" or \"sources\" in your answer: answer as if you simply know it.",
-        ]
-        switch Turns.kind(of: history) {
-        case .reaction:
-            system.append("The user is reacting to your last answer. Reply naturally in one or two sentences from the conversation (confirm, add a quick relevant detail, or answer what they're getting at). Don't repeat the whole answer.")
-        case .aboutLast:
-            system.append("The user is asking about your last answer. Answer from the conversation in a sentence or two. If the conversation truly doesn't have it, say so briefly.")
-        default:
-            break
-        }
-        system += RemoteConfig.current.systemLines ?? []
-        if history.last(where: { $0.role == .user })?.detailed == true {
-            system.append("For this question the user switched on Detailed: give a full, thorough answer with the important specifics, organized with short headings or lists where it helps.")
-        }
-        if let memory = Memory.promptLine { system.append(memory) }
-        if !ServerSettings.systemPrompt.isEmpty { system.append(ServerSettings.systemPrompt) }
-        var messages: [RequestBody.Message] = [.init(role: "system", content: system.joined(separator: "\n\n"))]
+        let detailed = history.last(where: { $0.role == .user })?.detailed == true
+        let system = Engine.shared.systemPrompt(turn: turn, detailed: detailed)
+        var messages: [RequestBody.Message] = [.init(role: "system", content: system)]
         messages += history.map { .init(role: $0.role.rawValue, content: $0.content) }
         // Search results go right in front of the latest question, where a small model weighs them most.
         if let searchContext, let last = messages.indices.last, messages[last].role == "user" {
@@ -281,24 +268,6 @@ enum LlamaClient {
         return request
     }
 
-    /// Turns a question into a short search query, the way a person searches: a few specific
-    /// words, typos fixed, the year added for recent things. nil if the server didn't answer.
-    static func searchQuery(for question: String, away: Bool) async -> String? {
-        let today = Date().formatted(date: .long, time: .omitted)
-        let system = """
-        Today is \(today). Rewrite the user's message as a web search query: 2 to 6 specific keywords, \
-        typos fixed, no question words or filler. If it asks about something recent, the latest or \
-        current state of something, add the year it most likely refers to. If the message has a "Follow-up:" line, \
-        search for what the follow-up asks about the earlier message. Reply with only the query.
-        """
-        guard var query = await complete(system: system, user: String(question.suffix(600)), maxTokens: 24, away: away)
-        else { return nil }
-        query = query.components(separatedBy: .newlines).first ?? query
-        query = query.trimmingCharacters(in: CharacterSet(charactersIn: " \"'`.").union(.whitespaces))
-        return query.count >= 3 ? query : nil
-    }
-
-    /// One short non-streaming reply at temperature 0, from the fast model if it's up, else the smart one.
     static func complete(system: String, user: String, maxTokens: Int, away: Bool) async -> String? {
         if let answer = await complete(system: system, user: user, maxTokens: maxTokens, away: away, tier: .fast) {
             return answer

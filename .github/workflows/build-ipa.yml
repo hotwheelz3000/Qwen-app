@@ -111,13 +111,16 @@ jobs:
       - name: Check injected JavaScript
         run: python3 scripts/check-js.py Sources
 
-      # Runs real questions through the Mac brain's rules (mac/brain.js). If one would be
-      # handled the wrong way (a recipe searched as news, say), the build stops here.
-      - name: Test brain rules
-        run: node scripts/test-brain.js
+      # Runs real questions (every problem reported so far) through the engine (mac/engine.js),
+      # which the Mac brain and the app both run. If one would be handled the wrong way (a
+      # recipe searched as news, "for tomorrow" read as a place), the build stops here.
+      - name: Test the engine
+        run: node scripts/test-engine.js && node --check mac/brain.js
 
-      - name: Check app and brain search rules match
-        run: node scripts/check-parity.js
+      # The app carries a copy of the engine (Sources/Qwen/EngineSource.swift); it must be
+      # the same as mac/engine.js.
+      - name: Check the app carries the current engine
+        run: node scripts/embed-engine.js --check
 
       # Version and build number. The version is CFBundleShortVersionString in the
       # Info.plist (change it by hand). The build number is how many commits in a row
