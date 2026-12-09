@@ -141,9 +141,23 @@ enum SearchDecision {
         "versus", "should i buy", "should i get", "experience with", "overrated", "underrated", "tips for",
     ]
 
+    /// "Best" about a measurable thing (a state, a season, who makes the most…) is a fact, not an
+    /// opinion: "best state to grow strawberries" has an answer in USDA numbers, not Reddit threads.
+    /// (Same patterns as FACT_BEST / FACT_WORDS in mac/brain.js.)
+    private static let factBest = #"(?i)\bbest (state|states|country|countries|region|regions|city for|cities for|time|times|month|months|season|seasons|day|days|year|age|soil|climate|temperature|temp|conditions|zone|altitude|latitude|way to (store|keep|grow|plant|preserve|freeze|thaw|reheat|clean|remove)|place to (grow|plant|see|watch|view))\b"#
+    private static let factWords = #"(?i)\b(which (state|country|city)|most (produced|grown|populous)|largest producer|top producer|produces the most|grows the most|leading producer|ranked|ranking|statistics|stats on|how many|how much|percent|percentage|record|highest|lowest|tallest|biggest|smallest)\b"#
+
     static func wantsOpinions(_ text: String) -> Bool {
         let lower = " \(text.lowercased()) "
-        return opinionWords.contains { lower.contains($0) }
+        let hits = opinionWords.filter { lower.contains($0) }
+        guard !hits.isEmpty else { return false }
+        // Only "best" matched and it's about a measurable thing: a fact question.
+        if hits.allSatisfy({ $0 == "best " }),
+           text.range(of: factBest, options: .regularExpression) != nil
+            || text.range(of: factWords, options: .regularExpression) != nil {
+            return false
+        }
+        return true
     }
 
     static func site(in text: String) -> String? {

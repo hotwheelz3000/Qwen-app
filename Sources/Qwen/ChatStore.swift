@@ -382,6 +382,7 @@ final class ChatStore {
     ) async {
         let started = Date()
         var usedBrain = false
+        var localCredit: String?
         var firstToken: Date?
         var pieces = 0
         var timings: LlamaClient.StreamChunk.Timings?
@@ -464,6 +465,7 @@ final class ChatStore {
                 )
             } else {
                 var searchContext: String?
+                var creditPlan: SearchPlan?
                 var sources = reuseSources?.results
                 var summary = reuseSources?.summary
                 // Reactions and questions about the last answer are answered from the chat.
@@ -478,6 +480,7 @@ final class ChatStore {
                             let outcome = try await WebSearch.search(question: query, away: usingAway)
                             sources = outcome.results
                             summary = outcome.summary
+                            creditPlan = SearchPlan.forQuestion(query)
                             if sources?.isEmpty == true {
                                 setSearch(note: "No web results found.", sources: nil, replyID: replyID, in: conversationID)
                             }
@@ -488,6 +491,9 @@ final class ChatStore {
                     try Task.checkCancellation()
                 }
                 if let sources, !sources.isEmpty {
+                    // "— per USDA" under the answer, the same as the brain adds.
+                    localCredit = SourceTrust.credit(sources, plan: creditPlan ?? SearchPlan.forQuestion(
+                        history.last(where: { $0.role == .user })?.content ?? ""))
                     searchContext = WebSearch.context(
                         for: sources, summary: summary,
                         detailed: history.last(where: { $0.role == .user })?.detailed == true
@@ -531,6 +537,9 @@ final class ChatStore {
                     append(piece, to: replyID, in: conversationID)
                 }
                 if let chunkTimings = chunk.timings { timings = chunkTimings }
+            }
+            if let localCredit, !localCredit.isEmpty, firstToken != nil {
+                append(localCredit, to: replyID, in: conversationID)
             }
             status = .online
             setStats(

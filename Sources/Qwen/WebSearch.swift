@@ -34,6 +34,8 @@ enum SearchProvider: String, CaseIterable, Identifiable {
 struct SearchOutcome: Sendable {
     var results: [SearchResult]
     var summary: String?
+    /// The plan the search followed (decides the credit line under the answer).
+    var plan: SearchPlan.Kind = .fact
 }
 
 /// One web result handed to the model and listed under the reply.
@@ -91,8 +93,8 @@ enum WebSearch {
     }
 
     /// Searches the way a person would: a short rewritten query, news mode for breaking topics,
-    /// a second try from another angle when the first comes back thin, then the results ranked
-    /// with reliable sources up and social posts down, newest first.
+    /// a second try from another angle when the first comes back thin, then the results ranked by
+    /// the sources the question trusts (SourceTrust, the same rules as the Mac brain).
     static func search(question: String, away: Bool) async throws -> SearchOutcome {
         let site = SearchDecision.site(in: question)
         // A short, plain question is already a good query: skip the model's rewrite (saves 3-5 s).
@@ -118,6 +120,7 @@ enum WebSearch {
         }
         let news = site == nil && SearchDecision.isBreaking(question)
         let page = site != nil || SearchDecision.wantsPage(question) || SearchDecision.wantsArticles(question)
+        let plan = SearchPlan.forQuestion(question)
         var outcome = try await searchWithFallback(query, news: news, site: site, page: page)
         if outcome.results.isEmpty, site != nil, let more = try? await searchWithFallback(query, news: false, site: nil, page: page) {
             outcome = more
@@ -127,8 +130,8 @@ enum WebSearch {
         if opinions, let forum = try? await searchWithFallback(query, news: false, site: "reddit.com", page: false) {
             var seen = Set(outcome.results.map(\.url))
             let threads = forum.results.filter { seen.insert($0.url).inserted }.prefix(2)
-            // Up front, so they make the cut of results the model reads.
-            outcome.results = Array(threads) + outcome.results
+            // Ranking puts them right after the reviewers.
+            outcome.results += Array(threads)
         }
         if site == nil, outcome.results.count < 3, let more = try? await searchWithFallback(shaped(question), news: false, site: nil, page: page) {
             var seen = Set(outcome.results.map(\.url))
@@ -157,21 +160,29 @@ enum WebSearch {
             outcome.results = recent.results + outcome.results.filter { seen.insert($0.url).inserted }
             outcome.summary = recent.summary ?? outcome.summary
         }
-        // Page searches keep the provider's order: its best match is the page worth reading.
-        // Asked for a site or for opinions: keep that order (forum threads are what was asked for).
-        if !page, site == nil, !opinions { outcome.results = ranked(outcome.results) }
-        outcome.results = diversified(outcome.results)
+        // Asked for a site: keep that site's order. Otherwise rank by the sources the question trusts.
+        if site == nil { outcome.results = SourceTrust.ranked(outcome.results, plan: plan, question: question) }
+        // Nothing trusted near the top for a fact-like question: once more, on trusted sites only.
+        if site == nil, plan.verify, !outcome.results.prefix(4).contains(where: { SourceTrust.kind(of: $0.url).trusted }),
+           let sure = try? await searchWithFallback(query, news: false, site: nil, page: page, sites: SourceTrust.trustedSites) {
+            var seen = Set(sure.results.map(\.url))
+            outcome.results = sure.results + outcome.results.filter { seen.insert($0.url).inserted }
+            outcome.summary = outcome.summary ?? sure.summary
+            outcome.results = SourceTrust.ranked(outcome.results, plan: plan, question: question)
+        }
+        outcome.results = diversified(SourceTrust.deduped(outcome.results))
+        outcome.plan = plan.kind
         return outcome
     }
 
     /// The chosen provider first; if it fails (out of searches, bad key), each other provider
     /// that has a key, in the order Tavily, Firecrawl, You.com.
-    private static func searchWithFallback(_ query: String, news: Bool, site: String?, page: Bool, recent: String? = nil) async throws -> SearchOutcome {
+    private static func searchWithFallback(_ query: String, news: Bool, site: String?, page: Bool, recent: String? = nil, sites: [String]? = nil) async throws -> SearchOutcome {
         let order = [provider] + SearchProvider.allCases.filter { $0 != provider && !key(for: $0).isEmpty }
         var lastError: Error = WebSearchError.noKey(provider)
         for candidate in order {
             do {
-                return try await search(query, news: news, site: site, page: page, recent: recent, with: candidate)
+                return try await search(query, news: news, site: site, sites: sites, page: page, recent: recent, with: candidate)
             } catch {
                 lastError = error
             }
@@ -179,32 +190,20 @@ enum WebSearch {
         throw lastError
     }
 
-    private static func search(_ query: String, news: Bool, site: String?, page: Bool, recent: String?, with provider: SearchProvider) async throws -> SearchOutcome {
+    private static func search(_ query: String, news: Bool, site: String?, sites: [String]?, page: Bool, recent: String?, with provider: SearchProvider) async throws -> SearchOutcome {
+        // One site asked for, or a list of trusted sites to stay within.
+        let domains = site.map { [$0] } ?? sites
         let key = key(for: provider)
         guard !key.isEmpty else { throw WebSearchError.noKey(provider) }
         let trimmed = String(query.prefix(380))
         switch provider {
-        case .tavily: return try await tavily(trimmed, news: news, site: site, page: page, recent: recent, key: key)
-        case .firecrawl: return SearchOutcome(results: try await firecrawl(trimmed, news: news, site: site, page: page, recent: recent, key: key), summary: nil)
-        case .you: return SearchOutcome(results: try await you(trimmed, site: site, page: page, recent: recent, key: key), summary: nil)
+        case .tavily: return try await tavily(trimmed, news: news, domains: domains, page: page, recent: recent, key: key)
+        case .firecrawl: return SearchOutcome(results: try await firecrawl(trimmed, news: news, domains: domains, page: page, recent: recent, key: key), summary: nil)
+        case .you: return SearchOutcome(results: try await you(trimmed, domains: domains, page: page, recent: recent, key: key), summary: nil)
         }
     }
 
     // MARK: Ranking
-
-    /// Original and established sources.
-    private static let reliableHosts = [
-        "apnews.com", "reuters.com", "bbc.com", "bbc.co.uk", "npr.org", "nytimes.com", "wsj.com",
-        "washingtonpost.com", "theguardian.com", "bloomberg.com", "cnbc.com", "cnn.com", "nbcnews.com",
-        "cbsnews.com", "abcnews.go.com", "wikipedia.org", "britannica.com", "nba.com", "nfl.com", "mlb.com",
-        "nhl.com", "espn.com", "cbssports.com", "si.com", "theathletic.com", "apple.com", "who.int",
-        "nature.com", "billboard.com", "variety.com", "hollywoodreporter.com", "theverge.com", "techcrunch.com",
-        "deadline.com", "latimes.com", "laist.com", "ktla.com", "nbclosangeles.com", "abc7.com", "eater.com",
-        "sfgate.com", "rollingstone.com", "pitchfork.com", "consumerreports.org", "rtings.com", "mayoclinic.org",
-        "clevelandclinic.org", "webmd.com", "arstechnica.com", "engadget.com", "9to5mac.com", "macrumors.com",
-        "bleacherreport.com", "axios.com", "politico.com", "pbs.org", "forbes.com", "businessinsider.com",
-        "investopedia.com",
-    ]
 
     /// Content farms and homework sites: dropped.
     private static let farms = [
@@ -223,46 +222,8 @@ enum WebSearch {
         }
     }
 
-    /// Opinions and reposts: kept, but after everything else.
-    private static let lowHosts = [
-        "x.com", "twitter.com", "facebook.com", "instagram.com", "tiktok.com", "reddit.com", "quora.com",
-        "pinterest.com", "youtube.com", "threads.net", "medium.com", "vocal.media",
-    ]
-
-    /// 0 reliable, 1 everything else, 2 social and forums.
-    static func tier(_ host: String) -> Int {
-        let host = host.lowercased()
-        func matches(_ list: [String]) -> Bool {
-            list.contains { host == $0 || host.hasSuffix("." + $0) }
-        }
-        if host.hasSuffix(".gov") || host.hasSuffix(".edu") || matches(reliableHosts) { return 0 }
-        if matches(lowHosts) { return 2 }
-        return 1
-    }
-
-    /// Social and forum posts last; the rest newest first, reliable sources first on a tie.
-    static func ranked(_ results: [SearchResult]) -> [SearchResult] {
-        let keyed = results.enumerated().map {
-            (offset: $0.offset, result: $0.element, tier: tier($0.element.host), date: parseDate($0.element.date))
-        }
-        return keyed.sorted { lhs, rhs in
-            if (lhs.tier == 2) != (rhs.tier == 2) { return rhs.tier == 2 }
-            switch (lhs.date, rhs.date) {
-            case let (left?, right?) where left != right:
-                return left > right
-            case (.some, nil):
-                return true
-            case (nil, .some):
-                return false
-            default:
-                return lhs.tier != rhs.tier ? lhs.tier < rhs.tier : lhs.offset < rhs.offset
-            }
-        }
-        .map(\.result)
-    }
-
     // POST https://api.tavily.com/search
-    private static func tavily(_ query: String, news: Bool, site: String?, page: Bool, recent: String?, key: String) async throws -> SearchOutcome {
+    private static func tavily(_ query: String, news: Bool, domains: [String]?, page: Bool, recent: String?, key: String) async throws -> SearchOutcome {
         struct Body: Encodable {
             let query: String
             let topic: String
@@ -293,7 +254,7 @@ enum WebSearch {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         var body = Body(query: query, topic: news ? "news" : "general")
-        if let site { body.include_domains = [site] }
+        body.include_domains = domains
         body.time_range = recent
         if page {
             body.max_results = 4
@@ -349,7 +310,7 @@ enum WebSearch {
 
     // POST https://api.firecrawl.dev/v2/search
     // Web results carry `description`; news results carry `snippet` and `date` (e.g. "2 days ago").
-    private static func firecrawl(_ query: String, news: Bool, site: String?, page: Bool, recent: String?, key: String) async throws -> [SearchResult] {
+    private static func firecrawl(_ query: String, news: Bool, domains: [String]?, page: Bool, recent: String?, key: String) async throws -> [SearchResult] {
         struct Format: Encodable { var type = "markdown" }
         struct Scrape: Encodable { var formats = [Format()] }
         struct Body: Encodable {
@@ -384,7 +345,7 @@ enum WebSearch {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         var body = Body(query: query, sources: news ? ["news", "web"] : ["web"])
-        if let site { body.includeDomains = [site] }
+        body.includeDomains = domains
         if let recent { body.tbs = recent == "week" ? "qdr:w" : "qdr:m" }
         if page {
             // Each scraped page costs extra credits, so only the top two.
@@ -407,7 +368,7 @@ enum WebSearch {
     // POST https://ydc-index.io/v1/search (header X-API-Key). Checked against You.com's docs:
     // results.web[] has url, title, description, page_age; page text comes back under `contents`
     // when `extraction` is asked for. Older responses had `snippets`, so both are read.
-    private static func you(_ query: String, site: String?, page: Bool, recent: String?, key: String) async throws -> [SearchResult] {
+    private static func you(_ query: String, domains: [String]?, page: Bool, recent: String?, key: String) async throws -> [SearchResult] {
         struct Extraction: Encodable { let extraction_mode: String }
         struct Body: Encodable {
             let query: String
@@ -447,7 +408,7 @@ enum WebSearch {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(key, forHTTPHeaderField: "X-API-Key")
         var body = Body(query: query, extraction: Extraction(extraction_mode: page ? "full_page" : "highlights"))
-        if let site { body.include_domains = [site] }
+        body.include_domains = domains
         body.freshness = recent
         request.httpBody = try JSONEncoder().encode(body)
         let data = try await send(request)
@@ -513,7 +474,7 @@ enum WebSearch {
             lines.append("Search summary: \(summary)")
             lines.append("")
         }
-        lines.append("Results are listed newest first, with social posts and forums last.")
+        lines.append("Results are listed most trusted first. Each one is labeled with the kind of source it is.")
         lines.append("")
         // Fewer, shorter results read faster. When pages were fetched, only the best one is sent
         // in full (cleaned of links, images and menus); the rest stay as short snippets.
@@ -526,7 +487,7 @@ enum WebSearch {
         let pageLimit = pages.count > 1 ? min(config.pageChars ?? 3000, 2500) : (config.pageChars ?? 3000)
         for (index, result) in results.prefix(count).enumerated() {
             let date = result.date.map { ", published \($0)" } ?? ""
-            lines.append("[\(index + 1)] \(result.title) (\(result.host)\(date))")
+            lines.append("[\(index + 1)] \(result.title) (\(result.host) · \(SourceTrust.kind(of: result.url).label)\(date))")
             if pages.contains(index), let content = result.content {
                 lines.append(cleanPage(content, limit: pageLimit))
             } else {
@@ -534,6 +495,7 @@ enum WebSearch {
             }
             lines.append("")
         }
+        lines.append("Facts (numbers, rankings, records, dates, who/what/where) come from official, reference and news sources. Forum posts are people's opinions: use them only for opinions and experiences, say so when you do (\"people on Reddit say…\"), and never state a forum claim as fact. If only forum posts mention a fact, say it's what people are saying, not confirmed.")
         lines.append("Go with what the newest reliable sources agree on. When results disagree, the newest one is usually correct: older ones may describe something still in progress that has since finished.")
         lines.append("If reliable sources genuinely disagree on something that matters to the answer, say so in one short sentence, naming the sources (e.g. \"ESPN says X; newer reports say Y\").")
         lines.append(detailed

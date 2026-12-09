@@ -359,6 +359,10 @@ async function searchWithFallback(query, options, keys, first) {
 
 // ---------- Source trust ----------
 //
+// The app has the same rules for when it searches by itself (Sources/Qwen/SourceTrust.swift and
+// SearchDecision.wantsOpinions). scripts/check-parity.js stops the build if the lists differ:
+// change both sides together.
+//
 // Every result gets a kind, and every question type says which kinds it trusts (PLAYBOOK `trust`).
 //   official    governments, schools, agencies, leagues and teams, the company itself
 //   reference   encyclopedias and medical / science references

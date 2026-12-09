@@ -116,6 +116,9 @@ jobs:
       - name: Test brain rules
         run: node scripts/test-brain.js
 
+      - name: Check app and brain search rules match
+        run: node scripts/check-parity.js
+
       # Version and build number. The version is CFBundleShortVersionString in the
       # Info.plist (change it by hand). The build number is how many commits in a row
       # (counting this one) have that version: the first build of a new version is 1,
