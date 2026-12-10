@@ -17,7 +17,7 @@ enum EngineSource {
 
 (function (root) {
   const Engine = {};
-  Engine.VERSION = 22; // bump on every change; the app uses a downloaded copy only if it's newer
+  Engine.VERSION = 23; // bump on every change; the app uses a downloaded copy only if it's newer
   Engine.API = 1;      // bump only when the app's side of the contract changes
 
   // ---------- Text helpers ----------
@@ -431,15 +431,23 @@ enum EngineSource {
     const team = teamIn(lower);
     if (!key && team) key = TEAMS[team];
     if (!key) return null;
-    const time = readTime(text, clock);
+    let time = readTime(text, clock);
     const stat = (STAT_WORDS.find(([w]) => lower.includes(w)) || [])[1] || null;
+    // Results asked for in words ("who won", "score", "last night"), not just a late-night "today".
+    const results = PAST_WORDS.some((w) => hasPhrase(w, lower)) || howDid
+      || /\b(score|scores|won|win|beat|final|result|results)\b/.test(lower);
+    // After midnight, "today"/"tonight" means the evening that just ended only for results ("who
+    // won tonight"); asking what's on ("NBA games today" at 12:03 a.m.) means the day under way.
+    if (clock.early && time.offset === -1 && !results && !stat && !/\b(last night|yesterday)\b/.test(lower)) {
+      time = { ...time, mode: time.mode === 'past' ? 'day' : time.mode, days: [0], offset: 0, label: 'Today' };
+    }
     const league = LEAGUES[key];
     return {
       league: key, path: league.path, site: league.site, leagueLabel: league.label,
       team, espnTeam: team ? (TEAM_ALIASES[team] || team) : null, stat,
       offset: time.offset, dayLabel: time.label, mode: time.mode,
       next: time.mode === 'next',
-      results: time.mode === 'past' || howDid || /\b(score|scores|won|win|beat|final|result|results)\b/.test(lower),
+      results,
       dayNamed: time.named || /\b(last night|tonight|today)\b/.test(lower),
     };
   }

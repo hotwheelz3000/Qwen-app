@@ -49,7 +49,12 @@ const routes = [
   ['Next warriors game home or away', NOON_TUE, 'sports', (u) => u.sports.next && u.sports.team === 'warriors'],
   ['when do the Knicks play', NOON_TUE, 'sports', (u) => u.sports.next && u.sports.team === 'knicks'],
   ['NBA games tonight', NOON_TUE, 'sports', (u) => u.sports.offset === 0 && !u.sports.next],
-  ['nba games tonight', AFTER_MIDNIGHT, 'sports', (u) => u.sports.offset === -1 && u.sports.dayLabel === 'Last night'],
+  ['nba scores tonight', AFTER_MIDNIGHT, 'sports', (u) => u.sports.offset === -1 && u.sports.dayLabel === 'Last night'],
+  // Asking what's on after midnight means the day under way ("No NBA games last night" was the
+  // answer once, at 12:03 a.m.).
+  ['What are the NBA games today?', AFTER_MIDNIGHT, 'sports', (u) => u.sports.offset === 0 && u.sports.dayLabel === 'Today'],
+  ['nba games tonight', AFTER_MIDNIGHT, 'sports', (u) => u.sports.offset === 0],
+  ['who won the lakers game tonight', AFTER_MIDNIGHT, 'sports', (u) => u.sports.offset === -1],
   ['who won the lakers game last night', NOON_TUE, 'sports', (u) => u.sports.offset === -1 && u.sports.results && u.sports.dayNamed],
   ['who won the lakers game', NOON_TUE, 'sports', (u) => u.sports.offset === 0 && u.sports.results && !u.sports.dayNamed],
   ['Last night nba scores', NOON_TUE, 'sports', (u) => u.sports.offset === -1],
