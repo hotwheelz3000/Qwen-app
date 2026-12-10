@@ -72,10 +72,6 @@ final class ChatStore {
     }
 
     /// "QWEN3 4B" from a model file name or path.
-    /// The labels of answers from free sources (not written by a model).
-    static let lookupLabels: Set<String> = ["WEATHER", "ESPN", "APPLE MUSIC", "CURRENCY", "DICTIONARY", "HOLIDAYS",
-                                            "TVMAZE", "WIKIPEDIA"]
-
     static func label(for modelID: String?) -> String {
         guard let id = modelID else { return "QWEN" }
         // The id can be a full path on the Mac; keep only the file name.
@@ -287,15 +283,13 @@ final class ChatStore {
     /// Drops the last reply and asks again.
     func retry(in id: UUID) {
         guard streamingID == nil, let index = index(of: id) else { return }
-        // An answer from weather, ESPN or another free source is looked up again (fresh numbers);
-        // only a model's answer is redone by the smarter model with a new search.
-        let label = conversations[index].messages.last(where: { $0.role == .assistant })?.model ?? ""
-        let lookedUp = Self.lookupLabels.contains(label)
+        // Retry asks the question again from the top: weather, ESPN and the other free sources first
+        // (fresh numbers); a question none of them answers is redone by the smarter model.
         while conversations[index].messages.last?.role == .assistant {
             conversations[index].messages.removeLast()
         }
         guard conversations[index].messages.last?.role == .user else { return }
-        startReply(at: index, forceSmart: !lookedUp)
+        startReply(at: index, forceSmart: true)
     }
 
     /// Asks again after an interruption, reusing that reply's web results (no new search).
@@ -399,10 +393,10 @@ final class ChatStore {
         var pieces = 0
         var timings: LlamaClient.StreamChunk.Timings?
         // The engine reads the message once: what kind it is (a reaction is answered from the chat),
-        // which source answers it, and what to search. Retry and the smart redo skip the instant
-        // sources and ask the model again.
-        let reading = Engine.shared.understand(history: history, retry: reuseSources != nil || forceSmart)
-        if reuseSources == nil, !forceSmart, let reading {
+        // which source answers it, and what to search. Resuming a cut-off reply reuses its results;
+        // Retry goes through the free sources again and, if none answers, the smarter model.
+        let reading = Engine.shared.understand(history: history, retry: reuseSources != nil)
+        if reuseSources == nil, let reading {
             if let instant = await instantAnswer(for: reading), !Task.isCancelled {
                 setModel(instant.label, replyID: replyID, in: conversationID)
                 setSearch(note: nil, sources: [instant.source], replyID: replyID, in: conversationID)
