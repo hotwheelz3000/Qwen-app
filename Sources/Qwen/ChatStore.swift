@@ -72,6 +72,10 @@ final class ChatStore {
     }
 
     /// "QWEN3 4B" from a model file name or path.
+    /// The labels of answers from free sources (not written by a model).
+    static let lookupLabels: Set<String> = ["WEATHER", "ESPN", "APPLE MUSIC", "CURRENCY", "DICTIONARY", "HOLIDAYS",
+                                            "TVMAZE", "WIKIPEDIA"]
+
     static func label(for modelID: String?) -> String {
         guard let id = modelID else { return "QWEN" }
         // The id can be a full path on the Mac; keep only the file name.
@@ -283,11 +287,15 @@ final class ChatStore {
     /// Drops the last reply and asks again.
     func retry(in id: UUID) {
         guard streamingID == nil, let index = index(of: id) else { return }
+        // An answer from weather, ESPN or another free source is looked up again (fresh numbers);
+        // only a model's answer is redone by the smarter model with a new search.
+        let label = conversations[index].messages.last(where: { $0.role == .assistant })?.model ?? ""
+        let lookedUp = Self.lookupLabels.contains(label)
         while conversations[index].messages.last?.role == .assistant {
             conversations[index].messages.removeLast()
         }
         guard conversations[index].messages.last?.role == .user else { return }
-        startReply(at: index, forceSmart: true)
+        startReply(at: index, forceSmart: !lookedUp)
     }
 
     /// Asks again after an interruption, reusing that reply's web results (no new search).
