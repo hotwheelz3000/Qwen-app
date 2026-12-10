@@ -611,7 +611,10 @@ struct Composer: View {
         )
         .padding(.horizontal, Theme.space3)
         .padding(.top, Theme.space2)
-        .padding(.bottom, Theme.space2)
+        // With the keyboard up, a clear gap above it like Messages: the keyboard's rounded top
+        // edge otherwise covers the bottom of the box.
+        .padding(.bottom, focused.wrappedValue ? 18 : Theme.space2)
+        .animation(Theme.enter, value: focused.wrappedValue)
         .background(Theme.background.ignoresSafeArea(edges: .bottom))
     }
 }
