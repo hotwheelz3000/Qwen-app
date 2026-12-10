@@ -13,7 +13,7 @@
 
 (function (root) {
   const Engine = {};
-  Engine.VERSION = 21; // bump on every change; the app uses a downloaded copy only if it's newer
+  Engine.VERSION = 22; // bump on every change; the app uses a downloaded copy only if it's newer
   Engine.API = 1;      // bump only when the app's side of the contract changes
 
   // ---------- Text helpers ----------
@@ -188,7 +188,10 @@
   const ABOUT_LAST = /^(why|how come|how|which|who|what do you mean|what does that mean|huh|wait)\b/i;
   const FOLLOW_UP = ['what about', 'how about', 'and ', 'also', 'more', 'from the', 'from ', 'on the web', 'search',
     'look it up', 'same', 'that', 'this', 'it ', 'them', 'those', 'why', 'really', 'source', 'where'];
-  const POINTS_BACK = /\b(it|its|that|this|those|these|they|them|their|he|him|his|she|her|there|then|same|one|ones|else|instead|also|too)\b/i;
+  const POINTS_BACK = /\b(it|its|that|this|those|these|they|them|their|he|him|his|she|her|there|then|same|one|ones|else|instead|also|too|something|anything|somewhere|anywhere|cheaper|closer|nearer|better|bigger|smaller)\b/i;
+  // Narrowing the last question down ("something near USC", "cheaper", "but open late"): a
+  // follow-up, even when it names a place.
+  const NARROWING = /^(i'?m looking for (something|somewhere|one|a place)|something|anything|somewhere|anywhere|near |nearby|closer|cheaper|preferably|ideally|but |only |any |one that|ones that|what if|in |around |by |for |with |without )/i;
 
   const userAsks = (messages) => messages.filter((m) => m.role === 'user').map((m) => String(m.content || '').trim());
 
@@ -201,16 +204,20 @@
     const names = Boolean(siteIn(last)) || namesSomething(last);
     if (!names && words <= 3 && ABOUT_LAST.test(last)) return 'about_last';
     const lower = lowerOf(last);
+    if (words <= 12 && NARROWING.test(lower) && !hasQuestionWord(lower)) return 'follow_up';
     if (!names && (words <= 4 || (words <= 10 && FOLLOW_UP.some((p) => lower.startsWith(p))))) return 'follow_up';
     return 'new';
   }
+  // A question with its own question word and subject ("what is the best pizza near USC") stands alone.
+  const hasQuestionWord = (lower) => /\b(what|who|when|where|why|how|which|is|are|does|do|can)\b/.test(lower.split(' ').slice(0, 2).join(' '));
 
   // A clear new question: one that names its own subject, or a full question that doesn't point back.
   function clearlyNew(messages) {
     const asks = userAsks(messages);
     const last = asks[asks.length - 1] || '';
     const words = countWords(last);
-    if ((Boolean(siteIn(last)) || namesSomething(last)) && words >= 3) return true;
+    if (NARROWING.test(lowerOf(last)) && !hasQuestionWord(lowerOf(last))) return false;
+    if ((Boolean(siteIn(last)) || namesSomething(last)) && words >= 3 && !/\b(something|anything|somewhere|anywhere)\b/i.test(last)) return true;
     return words >= 7 && !POINTS_BACK.test(last);
   }
 
@@ -562,7 +569,7 @@
   const wantsPage = (text, config = {}) => [...PAGE_WORDS, ...(config.pageWords || []).map(lowerOf)]
     .some((w) => w && lowerOf(text).includes(w));
   const isBreaking = (text) => [...wordsOf(text)].some((w) => BREAKING.has(w)) || /this week|right now/i.test(text);
-  const wantsLocal = (text) => LOCAL_WORDS.some((w) => lowerOf(text).includes(w));
+  const wantsLocal = (text) => LOCAL_WORDS.some((w) => lowerOf(text).includes(w)) || /\bnear (usc|downtown|[a-z]+ (street|st|ave|avenue|blvd|park|station))\b/i.test(text);
   const wantsArticles = (text) => !wantsPage(text)
     && (/^(why|how (did|come)|what happened|what's going on)\b/i.test(String(text).trim())
       || /\bwhy (is|are|did|was|were|does)\b/i.test(text));
@@ -940,7 +947,8 @@
           state.step = { kind: 'complete', purpose: 'research', activity: 'Planning the research…', ...researchPrompt(state.question, clock) };
           return state;
         }
-        const plain = countWords(state.question) <= 8 && !state.question.includes('\n');
+        // Up to 12 words searches as asked (no model call, about 3 s sooner); longer ones are rewritten.
+        const plain = countWords(state.question) <= 12 && !state.question.includes('\n');
         if (!state.domain && !state.retrying && isMulti(state.question)) {
           state.phase = 'split';
           state.step = { kind: 'complete', purpose: 'split', activity: 'Planning the search…', ...splitPrompt(state.question, clock) };
@@ -1115,8 +1123,10 @@
 
   // ---------- Prompts for the answer ----------
 
-  const ANSWER_STYLE = 'Answer like a knowledgeable friend, in plain words. Put the answer itself in the first sentence. Then give the reason with two or three real specifics (numbers, places, names). If it helps, add one short line on the runner-up or other context. If something about the user (like where they live) makes it useful, end with a short practical tip for them; otherwise skip it. Short paragraphs, no hype words (hands down, undisputed, game changer), no preamble, and no closing questions or caveats unless they matter. A simple fact can be one sentence.';
+  // Kept short: the model reads these before every answer, and reading is most of the wait.
+  const ANSWER_STYLE = 'Answer like a knowledgeable friend, in plain words. Lead with the answer, then the reason with two or three real specifics (numbers, names, places). Add a tip for the user only when it clearly helps them; never label it. No hype, preamble or closing questions. A simple fact can be one sentence.';
   const ANSWER_LENGTH = 'Answer the question below from these results in that style: a simple fact in a sentence or two, anything else in at most three short paragraphs.';
+  const ANSWER_LENGTH_FAST = 'Answer the question below from these results in that style: a simple fact in a sentence or two, anything else in at most two short paragraphs.';
   const UPCOMING_RULE = 'The question asks what comes next. Give the next date or event that has not happened yet, with its date. If the results only show dates that have already passed, say when it last happened and that the next one is not announced yet.';
 
   function systemPrompt({ extra = null, lines = [], detailed = false, turn = 'new', now, tz } = {}) {
@@ -1124,10 +1134,8 @@
     const out = [
       `Today's date is ${clock.longToday}.`,
       ANSWER_STYLE,
-      'Use a list only for several items (games, steps, ingredients); otherwise write normal sentences.',
-      'Remember the conversation: when the user reacts to or asks about something you said, reply to that, like a person would.',
-      "This app searches the web for you when a question needs it. Never say you can't browse or access the internet. If you don't know something, say so in one sentence.",
-      'Never mention "search results", "provided results" or "sources" in your answer: answer as if you simply know it.',
+      'Lists only for several items (games, steps, ingredients). When the user reacts to or asks about something you said, reply to that.',
+      "This app searches the web for you: never say you can't browse, and never mention search results or sources. If you don't know, say so in one sentence.",
     ];
     (lines || []).filter(Boolean).forEach((l) => out.push(l));
     if (extra) out.push(extra);
@@ -1154,10 +1162,13 @@
 
   // Less to read means a faster first word (on the iMac, reading the input is most of the wait):
   // the 4B gets the last few messages, the 9B a few more; long old answers are cut short.
+  // Older messages are dropped two exchanges at a time, so the start of what the model reads stays
+  // the same for a couple of turns and it can reuse what it already read.
   function trimHistory({ messages = [], tier = 'smart' } = {}) {
     const keep = tier === 'fast' ? 6 : 12;
     const cut = tier === 'fast' ? 1200 : 3000;
-    const recent = messages.slice(-keep);
+    const start = messages.length > keep ? Math.floor((messages.length - keep) / 4) * 4 : 0;
+    const recent = messages.slice(start);
     while (recent.length && recent[0].role !== 'user') recent.shift();
     return recent.map((m, i) => (m.role === 'assistant' && i < recent.length - 1 && String(m.content).length > cut
       ? { role: m.role, content: `${String(m.content).slice(0, cut)}…` } : { role: m.role, content: String(m.content) }));
@@ -1230,7 +1241,7 @@
     lines.push('Facts (numbers, rankings, records, dates, who/what/where) come from official, reference and news sources. Forum posts are people\'s opinions: use them only for opinions and experiences, say so when you do ("people on Reddit say…"), and never state a forum claim as fact. If only forum posts mention a fact, say it\'s what people are saying, not confirmed.');
     lines.push('Go with what the newest reliable sources agree on. When results disagree, the newest one is usually correct: older ones may describe something still in progress that has since finished.');
     lines.push('If reliable sources genuinely disagree on something that matters to the answer, say so in one short sentence, naming the sources (e.g. "ESPN says X; newer reports say Y").');
-    lines.push(detailed ? 'Answer the question below from these results in full detail: the important specifics, organized clearly.' : ANSWER_LENGTH);
+    lines.push(detailed ? 'Answer the question below from these results in full detail: the important specifics, organized clearly.' : fast ? ANSWER_LENGTH_FAST : ANSWER_LENGTH);
     if (plan === 'scores') lines.push('List every game you find, one per line (winner first with the score), not just one.');
     if (plan === 'recipe') lines.push("Pick the single best result that has the full page text and give its complete recipe or steps (ingredients with amounts, then numbered steps). Don't summarize or compare several options.");
     (rules || []).filter(Boolean).forEach((rule) => lines.push(rule));

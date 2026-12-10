@@ -106,6 +106,12 @@ const conversations = [
   [chat('How many points did Steph Curry score', 'Curry: 47 PTS', "Why is Roscoe's closing"), NOON_TUE, 'new', 'search', (u) => u.search.question === "Why is Roscoe's closing"],
   [chat('Chocolate chip cookie recipe', 'Here it is…', 'from the web'), NOON_TUE, 'follow_up', 'search', (u) => u.search.question.includes('Follow-up:')],
   [chat('Last night nba scores', scores, 'thanks'), NOON_TUE, 'reaction', 'chat'],
+  // Narrowing the last question down stays on its topic, even naming a place ("USC" once made
+  // this a new question searched on its own).
+  [chat('Where the best affordable peaking duck I can have delivered', 'Sam Woo…', "I'm looking for something near USC"), LATE_TUE, 'follow_up', 'search',
+    (u) => u.search.question.includes('peaking duck') && u.search.question.includes('USC') && u.search.plan.type === 'local'],
+  [chat('best tacos in LA', 'Leo’s…', 'cheaper'), NOON_TUE, 'follow_up', 'search', (u) => u.search.question.includes('tacos')],
+  [chat('best tacos in LA', 'Leo’s…', 'what is the best pizza near USC'), NOON_TUE, 'new', 'search', (u) => !u.search.question.includes('tacos')],
 ];
 for (const [messages, now, turn, route, test = () => true] of conversations) {
   const u = read(messages, now);
@@ -291,7 +297,7 @@ const usda = [R('https://www.nass.usda.gov/strawberries', 'Where strawberries ar
 }
 {
   // A long question is rewritten by the model first.
-  const { steps, outcome } = run('can you tell me what the population of los angeles county is these days please', {
+  const { steps, outcome } = run('can you tell me what the population of los angeles county is these days please right now in total', {
     web: () => usda, model: (s) => (s.purpose === 'rewrite' ? 'Los Angeles County population 2026' : 'ENOUGH'),
   });
   check(steps[0] === 'complete:rewrite' && outcome.query === 'Los Angeles County population 2026', `rewrite: ${json(steps)} ${outcome.query}`);
@@ -346,7 +352,10 @@ check(E.lastMessage({ content: 'why?', note: 'n' }) === 'why?\n\n(n)' && E.lastM
 // The 4B reads less.
 const long = Array.from({ length: 21 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: i % 2 ? 'x'.repeat(5000) : `q${i}` }));
 const trimmed = E.trimHistory({ messages: long, tier: 'fast' });
-check(trimmed.length <= 6 && trimmed[0].role === 'user' && trimmed.every((m) => m.content.length <= 1201), `trimmed history ${trimmed.length}`);
+check(trimmed.length <= 9 && trimmed[0].role === 'user' && trimmed.slice(0, -1).every((m) => m.content.length <= 1201), `trimmed history ${trimmed.length}`);
+// The window's start stays put for a couple of turns (the model reuses what it read).
+const firstOf = (n) => E.trimHistory({ messages: long.slice(0, n), tier: 'fast' })[0].content;
+check(firstOf(11) === firstOf(13) && firstOf(15) === firstOf(17), `trim window moved every turn`);
 check(E.searchContext({ results: strawberries, tier: 'fast', now: NOON_TUE, tz: TZ }).length < E.searchContext({ results: strawberries, now: NOON_TUE, tz: TZ }).length, 'the 4B gets a shorter context');
 // Remembering: same question, same day, same key; scores stay fresh a minute, recipes a day.
 const c1 = E.cacheInfo({ question: 'Chocolate chip cookie recipe?', now: NOON_TUE, tz: TZ });

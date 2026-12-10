@@ -20,7 +20,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 
-const VERSION = '21';
+const VERSION = '22';
 const PORT = Number(process.env.QWEN_BRAIN_PORT || 8083);
 const SMART = 'http://127.0.0.1:8080';
 const FAST = 'http://127.0.0.1:8082';
@@ -65,11 +65,17 @@ function modelHeaders() {
   return { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) };
 }
 
+// Is a model up? One that answered in the last minute counts as up even if this check times out:
+// it's busy (naming a chat, checking results), not down, and the 9B is much slower to fall back to.
+const lastSeen = new Map();
 async function online(base) {
   try {
-    const res = await fetch(`${base}/v1/models`, { headers: modelHeaders(), signal: AbortSignal.timeout(2000) });
+    const res = await fetch(`${base}/v1/models`, { headers: modelHeaders(), signal: AbortSignal.timeout(3000) });
+    if (res.ok) lastSeen.set(base, Date.now());
     return res.ok;
-  } catch { return false; }
+  } catch {
+    return Date.now() - (lastSeen.get(base) || 0) < 60000;
+  }
 }
 
 // The model's name barely changes: asked once a minute, not on every answer.
