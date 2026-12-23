@@ -17,7 +17,7 @@ enum EngineSource {
 
 (function (root) {
   const Engine = {};
-  Engine.VERSION = 23; // bump on every change; the app uses a downloaded copy only if it's newer
+  Engine.VERSION = 24; // bump on every change; the app uses a downloaded copy only if it's newer
   Engine.API = 1;      // bump only when the app's side of the contract changes
 
   // ---------- Text helpers ----------
@@ -29,8 +29,11 @@ enum EngineSource {
   const hasPhrase = (phrase, lower) => new RegExp(`(^|[^a-z0-9])${escapeRe(phrase)}($|[^a-z0-9])`).test(lower);
   const countWords = (text) => String(text || '').split(/\s+/).filter(Boolean).length;
   // A capitalized word after the first one is usually a name: a person, place, team or product.
+  // (Days, months and holidays don't count: "Christmas Day" names a day, not a subject.)
+  const TIME_PROPER = /^(day|eve|night|morning|christmas|xmas|new|year'?s?|thanksgiving|halloween|easter|valentine'?s?|independence|memorial|labor|veterans'?|presidents'?|mother'?s|father'?s|boxing|friday|juneteenth|cinco|mayo|patrick'?s|st\.?|mlk|columbus|sunday|monday|tuesday|wednesday|thursday|saturday|january|february|march|april|may|june|july|august|september|sept|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)$/;
   const namesSomething = (text) => String(text || '').split(/\s+/).slice(1)
-    .some((w) => /^[A-Z]/.test(w) && w.length > 1 && w !== 'I' && !w.startsWith("I'") && !w.startsWith('I’'));
+    .some((w) => /^[A-Z]/.test(w) && w.length > 1 && w !== 'I' && !w.startsWith("I'") && !w.startsWith('I’')
+      && !TIME_PROPER.test(w.toLowerCase().replace(/[’]/g, "'").replace(/[^a-z'.]/g, '')));
 
   function hostOf(url) {
     const m = /^[a-z][a-z0-9+.-]*:\/\/([^/?#:]+)(?::\d+)?([^?#]*)/i.exec(String(url || ''));
@@ -106,13 +109,149 @@ enum EngineSource {
     'comes out', 'coming out', 'premiere', 'starts', 'start time', 'tip off', 'tipoff', 'kickoff', 'kick off'];
   const RELATIVE_NEXT = ['next day', 'day after', 'following day'];
 
+  // ---------- Holidays and dates ----------
+  //
+  // "Christmas Day", "Thanksgiving", "Dec 25", "December 25th", "12/25", "the 25th", "in 3 days"
+  // become a day offset. A holiday means the next one coming (today counts) unless the question
+  // says "last" or asks about a result ("who won on Thanksgiving"); a written date up to a month
+  // back means that past day, otherwise the next one.
+
+  const MONTH_KEYS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  const MONTH_RE = '(january|february|march|april|may|june|july|august|september|sept|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)';
+  const monthIndex = (word) => MONTH_KEYS.indexOf(word.slice(0, 3));
+  const NUMBER_WORDS = { a: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+
+  // The nth weekday of a month (n = -1: the last one). weekday 0 = Sunday.
+  function nthWeekday(year, month, weekday, n) {
+    if (n > 0) {
+      const first = new Date(Date.UTC(year, month, 1)).getUTCDay();
+      return [month, 1 + ((weekday - first + 7) % 7) + (n - 1) * 7];
+    }
+    const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+    const last = new Date(Date.UTC(year, month, lastDay)).getUTCDay();
+    return [month, lastDay - ((last - weekday + 7) % 7)];
+  }
+  function easter(year) {
+    const a = year % 19; const b = Math.floor(year / 100); const c = year % 100;
+    const d = Math.floor(b / 4); const e = b % 4; const f = Math.floor((b + 8) / 25);
+    const g = Math.floor((b - f + 1) / 3); const h = (19 * a + b - d - g + 15) % 30;
+    const i = Math.floor(c / 4); const k = c % 4; const l = (32 + 2 * e + 2 * i - h - k) % 7;
+    const m = Math.floor((a + 11 * h + 22 * l) / 451);
+    const month = Math.floor((h + l - 7 * m + 114) / 31);
+    return [month - 1, ((h + l - 7 * m + 114) % 31) + 1];
+  }
+  // Longest names first, so "christmas eve" wins over "christmas".
+  const HOLIDAYS = [
+    [/\bchristmas eve\b|\bxmas eve\b/, 'Christmas Eve', () => [11, 24]],
+    [/\bnew year'?s eve\b|\bnye\b/, "New Year's Eve", () => [11, 31]],
+    [/\bnew year'?s( day)?\b/, "New Year's Day", () => [0, 1]],
+    [/\bchristmas( day)?\b|\bxmas\b/, 'Christmas Day', () => [11, 25]],
+    [/\bboxing day\b/, 'Boxing Day', () => [11, 26]],
+    [/\bvalentine'?s( day)?\b/, "Valentine's Day", () => [1, 14]],
+    [/\b(st\.? |saint )patrick'?s( day)?\b/, "St. Patrick's Day", () => [2, 17]],
+    [/\bcinco de mayo\b/, 'Cinco de Mayo', () => [4, 5]],
+    [/\bjuneteenth\b/, 'Juneteenth', () => [5, 19]],
+    [/\b(independence day|(the )?(4th|fourth) of july|july (4th|fourth))\b/, 'July 4th', () => [6, 4]],
+    [/\bhalloween\b/, 'Halloween', () => [9, 31]],
+    [/\bveterans'? day\b/, 'Veterans Day', () => [10, 11]],
+    [/\b(mlk|martin luther king( jr\.?)?)( jr\.?)? day\b/, 'MLK Day', (y) => nthWeekday(y, 0, 1, 3)],
+    [/\bpresidents'? day\b/, "Presidents' Day", (y) => nthWeekday(y, 1, 1, 3)],
+    [/\bmother'?s day\b/, "Mother's Day", (y) => nthWeekday(y, 4, 0, 2)],
+    [/\bmemorial day\b/, 'Memorial Day', (y) => nthWeekday(y, 4, 1, -1)],
+    [/\bfather'?s day\b/, "Father's Day", (y) => nthWeekday(y, 5, 0, 3)],
+    [/\blabor day\b/, 'Labor Day', (y) => nthWeekday(y, 8, 1, 1)],
+    [/\b(columbus|indigenous peoples'?) day\b/, 'Columbus Day', (y) => nthWeekday(y, 9, 1, 2)],
+    [/\bblack friday\b/, 'Black Friday', (y) => { const [mo, d] = nthWeekday(y, 10, 4, 4); return [mo, d + 1]; }],
+    [/\bthanksgiving( day)?\b/, 'Thanksgiving', (y) => nthWeekday(y, 10, 4, 4)],
+    [/\beaster( sunday)?\b/, 'Easter', (y) => easter(y)],
+  ];
+
+  function namedDate(lower, clock) {
+    const t = clock.today.iso.split('-').map(Number);
+    const base = Date.UTC(t[0], t[1] - 1, t[2]);
+    const offsetOf = (y, mo, d) => Math.round((Date.UTC(y, mo, d) - base) / 86400000);
+    const back = PAST_WORDS.some((w) => hasPhrase(w, lower));
+    // Pick a year: the next one coming, or the last one for "last …" / results.
+    const pick = (at, { last, recentDays = 0 }) => {
+      const thisYear = offsetOf(t[0], ...at(t[0]));
+      if (last) return thisYear < 0 ? thisYear : offsetOf(t[0] - 1, ...at(t[0] - 1));
+      if (thisYear >= 0) return thisYear;
+      if (back || thisYear >= -recentDays) return thisYear;
+      return offsetOf(t[0] + 1, ...at(t[0] + 1));
+    };
+    for (const [re, name, at] of HOLIDAYS) {
+      const m = re.exec(lower);
+      if (!m) continue;
+      const before = lower.slice(Math.max(0, m.index - 6), m.index);
+      const year = /\b((19|20)\d{2})\b/.exec(lower.slice(m.index));
+      const offset = year ? offsetOf(Number(year[1]), ...at(Number(year[1]))) : pick(at, { last: /\blast $/.test(before) });
+      return { offset, name };
+    }
+    const dated = (mo, d, y) => {
+      if (mo < 0 || mo > 11 || d < 1 || d > 31) return null;
+      const at = () => [mo, d];
+      return { offset: y ? offsetOf(y, mo, d) : pick(at, { last: false, recentDays: 31 }), name: null };
+    };
+    const yearOf = (s) => (s ? (s.length === 2 ? 2000 + Number(s) : Number(s)) : null);
+    let m = new RegExp(`\\b${MONTH_RE}\\.? (\\d{1,2})(st|nd|rd|th)?\\b(,? ((19|20)\\d{2}))?`).exec(lower);
+    if (m) return dated(monthIndex(m[1]), Number(m[2]), yearOf(m[5]));
+    m = new RegExp(`\\b(\\d{1,2})(st|nd|rd|th)? (of )?${MONTH_RE}\\b(,? ((19|20)\\d{2}))?`).exec(lower);
+    if (m) return dated(monthIndex(m[4]), Number(m[1]), yearOf(m[6]));
+    // 12/25 or 12/25/2026, only where it reads as a date (not "3/4 cup").
+    m = /(^|\b(on|for|of|from|since|until|by)\s+)(\d{1,2})\/(\d{1,2})(\/(\d{2}|\d{4}))?\b(?!\s*(cup|cups|tsp|tbsp|teaspoon|tablespoon|inch|in\b|oz|lb|of a|mile|mi\b))/.exec(lower);
+    if (m) return dated(Number(m[3]) - 1, Number(m[4]), yearOf(m[6]));
+    // "the 25th": this month, or next month once it has passed.
+    m = /\bthe (\d{1,2})(st|nd|rd|th)\b/.exec(lower);
+    if (m && !/\b(century|anniversary|amendment|pick|seed|place|floor|street|st|ave|half|quarter|period|inning|round|game|time|week|season|grade|hole|lap|set)\b/.test(lower)) {
+      const d = Number(m[1]);
+      if (d >= 1 && d <= 31) {
+        let offset = offsetOf(t[0], t[1] - 1, d);
+        if (offset < 0 && !back) offset = offsetOf(t[0], t[1], d);
+        return { offset, name: null };
+      }
+    }
+    m = /\bin (\d{1,2}|a|one|two|three|four|five|six|seven|eight|nine|ten) days?\b/.exec(lower);
+    if (m) return { offset: NUMBER_WORDS[m[1]] || Number(m[1]), name: null };
+    m = /\b(\d{1,2}|a|one|two|three|four|five|six|seven) days? ago\b/.exec(lower);
+    if (m) return { offset: -(NUMBER_WORDS[m[1]] || Number(m[1])), name: null };
+    return null;
+  }
+
+  // The label for a named date: Today/Tomorrow/Yesterday when it's that close, else the holiday
+  // ("Christmas Day") or the weekday and date ("Friday, Dec 25").
+  function dateLabel(found, clock) {
+    if (found.offset >= -1 && found.offset <= 1) return dayLabel(found.offset, clock);
+    if (found.name) return found.name;
+    const day = clock.day(found.offset);
+    return `${day.weekday}, ${day.short}`;
+  }
+
+  // Only a time, nothing else ("Christmas Day", "what about Dec 26?", "and tomorrow"): a follow-up
+  // to the last question, never a reaction or a new subject.
+  const TIME_FILLER = /\b(what|how|about|and|or|on|for|the|this|that|next|last|day|night|morning|afternoon|evening|then|instead|at|of|is|it|its|in|days|ago|eve|of)\b/g;
+  function timeOnly(text, clock) {
+    const raw = lowerOf(text).trim();
+    if (!raw || countWords(raw) > 7) return false;
+    if (!readTimeLine(raw, clock).named) return false;
+    let rest = raw.replace(/[?!.,]/g, ' ');
+    for (const [re] of HOLIDAYS) rest = rest.replace(new RegExp(re.source, 'g'), ' ');
+    rest = rest.replace(new RegExp(`\\b${MONTH_RE}\\b`, 'g'), ' ')
+      .replace(/\b\d{1,4}(st|nd|rd|th)?\b|\//g, ' ')
+      .replace(/\b(today|tonight|tomorrow|yesterday|weekend|week|sunday|monday|tuesday|wednesday|thursday|friday|saturday|a|one|two|three|four|five|six|seven|eight|nine|ten|after|following|day after tomorrow)\b/g, ' ')
+      .replace(TIME_FILLER, ' ');
+    return rest.trim() === '';
+  }
+
   function readTimeLine(text, clock) {
     const lower = lowerOf(text);
     const todayOffset = clock.early ? -1 : 0;
     const wd = clock.weekday;
     let days = null;
     let label = null;
-    if (lower.includes('day after tomorrow')) {
+    const found = namedDate(lower, clock);
+    if (found) {
+      days = [found.offset]; label = dateLabel(found, clock);
+    } else if (lower.includes('day after tomorrow')) {
       days = [2]; label = dayLabel(2, clock);
     } else if (hasPhrase('last night', lower)) {
       days = [-1]; label = 'Last night';
@@ -204,6 +343,7 @@ enum EngineSource {
     const asks = userAsks(messages);
     const last = asks[asks.length - 1] || '';
     if (REACTION.test(last)) return 'reaction';
+    if (timeOnly(last, makeClock())) return 'follow_up';
     const words = countWords(last);
     const names = Boolean(siteIn(last)) || namesSomething(last);
     if (!names && words <= 3 && ABOUT_LAST.test(last)) return 'about_last';
@@ -230,6 +370,9 @@ enum EngineSource {
     if (!messages.some((m) => m.role === 'assistant')) return false;
     const ruled = turnByRules(messages);
     if (ruled === 'reaction') return false;
+    // Just a day ("Christmas Day", "what about Friday?"): sure, it's a follow-up.
+    const asks = userAsks(messages);
+    if (ruled === 'follow_up' && timeOnly(asks[asks.length - 1] || '', makeClock())) return false;
     return !(ruled === 'new' && clearlyNew(messages));
   }
 
@@ -332,6 +475,9 @@ enum EngineSource {
     }
     const time = readTime(text, clock);
     // A forecast can't look back, and late at night "tonight" still means the night under way.
+    // Past the 16-day forecast ("weather on July 4th" in December): no forecast exists yet, so
+    // this goes to a search (typical weather for that day) instead of showing today's.
+    if (time.named && time.days.every((d) => d >= 16)) return null;
     let days = time.days.map((d) => Math.max(0, d)).filter((d) => d < 16);
     days = [...new Set(days)].sort((a, b) => a - b);
     if (!days.length) days = [0];
@@ -631,6 +777,12 @@ enum EngineSource {
   function shapedQuery(question, plan, city, clock) {
     let query = String(question).replace(/\n+Follow-up:\s*/i, ' ').replace(/\n+/g, ' ').replace(/[?!.]+$/, '').trim();
     if (plan.type === 'upcoming' && !/\b(date|dates|schedule|release|when)\b/i.test(query)) query += ' date';
+    // "NBA games Christmas Day" → "… Christmas Day 2026": the year the date falls in, so the
+    // search doesn't bring back last year's.
+    if (!/\b(19|20)\d{2}\b/.test(query)) {
+      const found = namedDate(lowerOf(query), clock);
+      if (found && Math.abs(found.offset) > 1) query = `${query} ${clock.day(found.offset).iso.slice(0, 4)}`;
+    }
     if (plan.fresh) query = freshQuery(query, clock);
     if (plan.local && city && !lowerOf(query).includes(lowerOf(city))) {
       query = `${query.replace(/\b(near me|nearby|around me)\b/gi, '').trim()} ${city}`;
@@ -1148,6 +1300,7 @@ enum EngineSource {
       ANSWER_STYLE,
       'Lists only for several items (games, steps, ingredients). When the user reacts to or asks about something you said, reply to that.',
       "This app searches the web for you: never say you can't browse, and never mention search results or sources. If you don't know, say so in one sentence.",
+      'Never make up schedules, scores, dates, prices or events: give only what the search results or this conversation show, and if they don\'t cover it, say you couldn\'t find it.',
     ];
     (lines || []).filter(Boolean).forEach((l) => out.push(l));
     if (extra) out.push(extra);
@@ -1388,7 +1541,7 @@ enum EngineSource {
     turnNote, lastMessage, trimHistory, cacheInfo,
     turnPrompt, parseTurn, turnByRules, turnUnsure, clearlyNew,
     // Building blocks, exported for the tests and the brain.
-    makeClock, readTime, dayLabel, weatherAsk, sportsAsk, playerAsk, siteIn, classify, planFor, needsSearch,
+    makeClock, readTime, dayLabel, namedDate, timeOnly, weatherAsk, sportsAsk, playerAsk, siteIn, classify, planFor, needsSearch,
     shapedQuery, freshQuery, trustOf, ranked, deduped, diversified, looksCovered, parseVerdict, wantsOpinions,
     timeMode, sourceName, cleanPage, topicOf, PLAYBOOK, LEAGUES, TEAMS, ASSESS_RULES, ANSWER_STYLE, ANSWER_LENGTH,
     UPCOMING_RULE, DEAD_END,

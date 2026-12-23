@@ -125,7 +125,7 @@ for (const [messages, now, turn, route, test = () => true] of conversations) {
 
 // Clear new questions skip the model's turn check (speed); ones that point back don't.
 for (const [last, unsure] of [["Why is Roscoe's closing", false], ['what is the best state to grow strawberries in', false],
-  ['what about tomorrow', true], ['why did they lose that one', true], ['how many points did he score in it', true]]) {
+  ['what about tomorrow', false], ['why did they lose that one', true], ['how many points did he score in it', true]]) {
   const u = read(chat('nba scores tonight', scores, last));
   check(u.unsure === unsure, `"${last}" unsure was ${u.unsure}, expected ${unsure}`);
 }
@@ -371,6 +371,43 @@ check(E.cacheInfo({ question: 'what time is it in Tokyo', now: NOON_TUE, tz: TZ 
 const context = E.searchContext({ results: strawberries, plan: 'upcoming', now: NOON_TUE, tz: TZ });
 check(context.includes('forum post: personal opinion') && context.includes('has not happened yet'), 'search context labels or upcoming rule');
 check(E.isDeadEnd("I couldn't find anything about that") && !E.isDeadEnd('The capital of Japan is Tokyo.'), 'dead-end check');
+
+// ---------- Holidays and dates (Wednesday Dec 23, 1 p.m.) ----------
+const DEC23 = LA(23, 13);
+const c23 = E.makeClock(DEC23, TZ);
+const dates = [
+  ['Christmas Day', 2, 'Christmas Day', 'day'], ['christmas eve', 1, 'Tomorrow', 'day'], ['xmas', 2, 'Christmas Day', 'day'],
+  ["new year's eve", 8, "New Year's Eve", 'day'], ['New Years Day', 9, "New Year's Day", 'day'],
+  ['last christmas', -363, 'Christmas Day', 'past'], ['who won on thanksgiving', -27, 'Thanksgiving', 'past'],
+  ['thanksgiving', 337, 'Thanksgiving', 'day'], ['july 4th', 193, 'July 4th', 'day'], ['easter', 95, 'Easter', 'day'],
+  ['mlk day', 26, 'MLK Day', 'day'], ['black friday', 338, 'Black Friday', 'day'],
+  ['Dec 25', 2, 'Friday, Dec 25', 'day'], ['december 26th', 3, 'Saturday, Dec 26', 'day'], ['12/25', 2, 'Friday, Dec 25', 'day'],
+  ['25th of december', 2, 'Friday, Dec 25', 'day'], ['jan 3 2027', 11, 'Sunday, Jan 3', 'day'], ['the 31st', 8, 'Thursday, Dec 31', 'day'],
+  ['in 3 days', 3, 'Saturday, Dec 26', 'day'], ['2 days ago', -2, 'Monday, Dec 21', 'past'], ['Dec 20', -3, 'Sunday, Dec 20', 'past'],
+  ['dec 22', -1, 'Yesterday', 'past'],
+];
+for (const [text, offset, label, mode] of dates) {
+  const t = E.readTime(text, c23);
+  check(t.offset === offset && t.label === label && t.mode === mode && t.named, `"${text}" read as ${json(t)}, expected ${offset}/${label}/${mode}`);
+}
+for (const text of ['3/4 cup flour', 'who won the 2nd half', 'the 76ers', 'super bowl', 'what may happen']) {
+  check(!E.readTime(text, c23).named, `"${text}" should not name a day`);
+}
+// A bare day after a question is a sure follow-up, looked up (never answered from memory).
+for (const [first, route, test] of [
+  ['When is the next NBA game?', 'sports', (u) => u.sports.offset === 2 && !u.sports.next && u.sports.dayNamed],
+  ['weather in LA', 'weather', (u) => u.weather.days[0] === 2 && u.weather.place === 'LA' && !u.weather.current],
+]) {
+  for (const last of ['Christmas Day', 'what about Christmas?', 'Dec 25', 'and on the 25th']) {
+    const u = read(chat(first, 'answer', last), DEC23);
+    check(u.turn === 'follow_up' && !u.unsure && u.route === route && test(u), `"${first}" then "${last}" → ${u.turn}/${u.unsure}/${u.route} ${json(u.sports || u.weather)}`);
+  }
+}
+check(ask('NBA games on Christmas', DEC23).sports?.offset === 2, 'NBA games on Christmas');
+check(ask('weather on july 4th', DEC23).route === 'search', 'a day past the forecast goes to search, not today');
+check(E.shapedQuery('NBA games Christmas Day', { type: 'event' }, null, c23).includes('2026'), 'holiday query gets its year');
+check(E.shapedQuery('Thanksgiving NFL games', { type: 'event' }, null, c23).includes('2027'), 'next Thanksgiving gets next year');
+check(read(chat('weather in LA', 'answer', 'What is Christmas like in New York?'), DEC23).turn === 'new', 'a real question about a holiday is new');
 check(E.selfTest() === true, 'self-test');
 
 if (failed) {
