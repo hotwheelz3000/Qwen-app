@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/hotwheelz3000/Qwen-app/main/mac/ins
 - Both start at login (the 9B 15 seconds after the 4B). Edit models or flags in those scripts.
 - `com.hotwheelz3000.qwen-control` runs `~/.qwen-app/control.js` with Node on port 8081. The app uses it for Start / Stop / Restart (both models) (Settings, and a Start button on the home screen when the server is stopped). It also runs the updater for **Update Mac now**. It needs the same key as the server and can only run those launchctl commands and `update.sh`.
 - `com.hotwheelz3000.qwen-brain` runs `~/.qwen-app/brain.js` (with `engine.js` beside it) on port 8083 (search, model choice, prompts; keeps the Mac awake while plugged in).
-- `com.hotwheelz3000.qwen-update` runs `~/.qwen-app/update.sh` at login and every 6 hours: downloads newer scripts from `main`, checks they parse, swaps them in and restarts only what changed.
+- `com.hotwheelz3000.qwen-update` runs `~/.qwen-app/update.sh` at login and every 6 hours: downloads newer scripts from `main` (through the GitHub API, then the jsDelivr mirror, when GitHub's file server refuses), checks they parse, swaps them in and restarts only what changed.
 - Logs: `~/Library/Logs/qwen-server.log`, `qwen-fast.log`, `qwen-control.log`, `qwen-brain.log`, `qwen-update.log`.
 - Remove everything: `curl -fsSL https://raw.githubusercontent.com/hotwheelz3000/Qwen-app/main/mac/uninstall.sh | sh`
 
