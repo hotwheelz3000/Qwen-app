@@ -8,6 +8,18 @@ DOMAIN="gui/$(id -u)"
 TMP=$(mktemp -d) || exit 1
 trap 'rm -rf "$TMP"' EXIT
 
+# Download one file. GitHub's file server sometimes refuses this Mac (503s) while the rest of
+# GitHub works, so on a failure try GitHub's API (another server, not cached), then the jsDelivr
+# mirror. Every copy still has to pass the syntax check below before it replaces anything.
+API=https://api.github.com/repos/hotwheelz3000/Qwen-app/contents/mac
+MIRROR=https://cdn.jsdelivr.net/gh/hotwheelz3000/Qwen-app@main/mac
+fetch() {
+    curl -fsSL --retry 2 --max-time 30 "$REPO/$1" -o "$2" 2>/dev/null && return 0
+    [ -n "$QWEN_REPO_RAW" ] && return 1
+    curl -fsSL --max-time 30 -H 'Accept: application/vnd.github.raw' "$API/$1?ref=main" -o "$2" 2>/dev/null && return 0
+    curl -fsSL --max-time 30 "$MIRROR/$1" -o "$2" 2>/dev/null
+}
+
 echo "$(date) checking for updates"
 # file  agent to restart when it changes
 # (engine.js first: the brain restarted for it, or for brain.js, must find the new engine in place.)
@@ -17,7 +29,7 @@ for pair in "engine.js:com.hotwheelz3000.qwen-brain" "brain.js:com.hotwheelz3000
             "update.sh:"; do
     file=${pair%%:*}
     agent=${pair#*:}
-    curl -fsSL "$REPO/$file" -o "$TMP/$file" || { echo "couldn't download $file"; continue; }
+    fetch "$file" "$TMP/$file" || { echo "couldn't download $file"; continue; }
     [ -s "$TMP/$file" ] || continue
     if ! cmp -s "$TMP/$file" "$DIR/$file"; then
         # A broken download or a syntax error must never replace a working file.
