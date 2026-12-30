@@ -26,7 +26,7 @@ echo "$(date) checking for updates"
 for pair in "engine.js:com.hotwheelz3000.qwen-brain" "brain.js:com.hotwheelz3000.qwen-brain" \
             "control.js:com.hotwheelz3000.qwen-control" \
             "start-fast.sh:com.hotwheelz3000.qwen-fast" "start-server.sh:com.hotwheelz3000.qwen-server" \
-            "update.sh:"; do
+            "tune-threads.sh:" "update.sh:"; do
     file=${pair%%:*}
     agent=${pair#*:}
     fetch "$file" "$TMP/$file" || { echo "couldn't download $file"; continue; }

@@ -39,6 +39,7 @@ curl -fsSL "$REPO/control.js" -o "$DIR/control.js"
 curl -fsSL "$REPO/engine.js" -o "$DIR/engine.js"
 curl -fsSL "$REPO/brain.js" -o "$DIR/brain.js"
 curl -fsSL "$REPO/update.sh" -o "$DIR/update.sh"
+curl -fsSL "$REPO/tune-threads.sh" -o "$DIR/tune-threads.sh"
 chmod 755 "$DIR/start-server.sh" "$DIR/start-fast.sh" "$DIR/update.sh"
 
 cat > "$AGENTS/$SERVER.plist" <<PLIST
